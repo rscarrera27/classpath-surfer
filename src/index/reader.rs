@@ -385,7 +385,7 @@ impl IndexReader {
         let query = BooleanQuery::new(clauses);
         let total = searcher.search(&query, &Count)?;
         if total == 0 {
-            return Ok((vec![], gavs.iter().map(|s| s.to_string()).collect()));
+            return Ok((vec![], vec![]));
         }
         let top_docs = searcher.search(&query, &TopDocs::with_limit(total))?;
 
