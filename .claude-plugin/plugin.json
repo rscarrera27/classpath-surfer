@@ -1,6 +1,6 @@
 {
   "name": "classpath-surfer",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Agent-first, classpath-accurate dependency symbol search and source lookup for Gradle Java/Kotlin projects",
   "author": {
     "name": "Sunghyun Kim",

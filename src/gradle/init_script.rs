@@ -5,6 +5,7 @@
 /// which preserves every requested version instead of applying conflict resolution.
 pub const INIT_SCRIPT: &str = r#"
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.jvm.JvmLibrary
 import org.gradle.language.base.artifact.SourcesArtifact
 
@@ -45,10 +46,15 @@ allprojects { project ->
                             def resolvedArtifacts = [:]
                             def orderedPaths = []
                             config.incoming.artifacts.artifacts.each { artifact ->
+                                def componentId = artifact.id.componentIdentifier
+                                // Index external/file dependencies, not classes produced by
+                                // projects in this build (or substituted included builds).
+                                if (componentId instanceof ProjectComponentIdentifier) return
                                 def file = artifact.file
+                                // Other artifacts can also be directories on compile classpaths.
+                                if (!file.isFile()) return
                                 def path = file.absolutePath
                                 if (!resolvedArtifacts.containsKey(path)) {
-                                    def componentId = artifact.id.componentIdentifier
                                     def isModule = componentId instanceof ModuleComponentIdentifier
                                     def gav = isModule
                                         ? "${componentId.group}:${componentId.module}:${componentId.version}"

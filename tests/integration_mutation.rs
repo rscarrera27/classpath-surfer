@@ -177,6 +177,79 @@ fn exact_classpaths_select_versions_and_show_rejects_ambiguity() {
 }
 
 #[test]
+fn java_library_class_directories_are_not_indexed_as_jars() {
+    let java = require_jdk!("21");
+    let (_temp, project) = common::fresh_project("8.14");
+    std::fs::write(
+        project.join("settings.gradle"),
+        "rootProject.name='project-dependencies'\ninclude ':app', ':lib'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("lib/build.gradle"),
+        "plugins { id 'java-library' }\nrepositories { mavenCentral() }\n\
+         dependencies { api 'org.apache.commons:commons-lang3:3.17.0' }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("app/build.gradle"),
+        "plugins { id 'java' }\nrepositories { mavenCentral() }\n\
+         dependencies { implementation project(':lib') }\n",
+    )
+    .unwrap();
+    let sources = project.join("lib/src/main/java/example/lib");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(
+        sources.join("Library.java"),
+        "package example.lib; public class Library {}\n",
+    )
+    .unwrap();
+    let build = std::process::Command::new(project.join("gradlew"))
+        .current_dir(&project)
+        .env("JAVA_HOME", &java)
+        .args([":lib:jar", ":app:classes", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(project.join("lib/build/classes/java/main").is_dir());
+    assert!(project.join("lib/build/libs/lib.jar").is_file());
+
+    // This used to fail while opening build/classes/java/main as a ZIP/JAR.
+    cli::sync::run_with_java_home(&project, true, Some(&java)).unwrap();
+    let manifest = common::read_manifest(&project);
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .all(|artifact| artifact.jar_path.is_file())
+    );
+    assert!(manifest.artifacts.iter().all(|artifact| {
+        !artifact
+            .jar_path
+            .to_string_lossy()
+            .contains("build/classes")
+    }));
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .all(|artifact| !artifact.gav.starts_with("local:")),
+        "project components must be excluded even when their runtime JAR exists"
+    );
+    let transitive = cli::find::run(
+        &project,
+        &SearchQuery::with_types("org.apache.commons.lang3.StringUtils", &[SymbolKind::Class]),
+        Some(":app:compileClasspath"),
+    )
+    .unwrap();
+    assert_eq!(transitive.results.len(), 1);
+}
+
+#[test]
 fn resolution_failures_are_recorded_and_never_become_empty_results() {
     let java = require_jdk!("21");
     let (_temp, project) = common::fresh_project("8.14");
