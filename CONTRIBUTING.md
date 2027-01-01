@@ -46,7 +46,7 @@ classpath-surfer follows a pipeline architecture:
 4. **Tantivy indexing** (`src/index/`) — writes symbols with their FQN, name, kind, signature, and JAR identity. Exact classpath membership remains in the manifest rather than being duplicated into every symbol.
 5. **Source resolution** (`src/source/`) — reads source JARs when available; otherwise, classes are decompiled on demand with CFR or Vineflower according to `config.json`.
 6. **Output rendering** (`src/cli/`, `src/output.rs`) — emits bounded text by default and structured JSON with the global `--json` option. Data goes to stdout; diagnostics and truncation notices go to stderr.
-7. **Staleness detection** (`src/staleness/`) — compares lockfiles, project build files, and convention plugin scripts from included builds against the snapshot taken during `sync`.
+7. **Staleness detection** (`src/staleness/`) — compares the exported `configurations` hash, lockfiles, Gradle properties and wrapper versions, project build files, and convention plugin scripts from included builds against the snapshot taken during `sync`. Decompiler-only and timeout settings do not invalidate the index.
 8. **Error handling** (`src/error.rs`) — provides classified exit codes, machine-readable error codes, and actionable next steps for agents. Unknown or unresolved classpaths and ambiguous `show` matches are errors rather than empty or guessed results.
 
 See [docs/indexing.md](docs/indexing.md) for the index layout and update invariants.
@@ -66,7 +66,7 @@ Keep the CLI agent-first: lookup commands must not invoke Gradle implicitly, out
 
 If you modify the Tantivy index schema in `src/index/schema.rs`, you **must** update the reader (`src/index/reader.rs`), writer (`src/index/writer.rs`), and the `REQUIRED_FIELDS` constant in `src/index/compat.rs` to stay in sync.
 
-Increment the integer `INDEX_VERSION` in `src/index/compat.rs` when schema, symbol extraction, or classpath collection changes require rebuilding existing documents. Keep it unchanged for compatible releases. Verify that an incompatible index produces an actionable error and that `sync` performs the required rebuild.
+Increment the integer `INDEX_VERSION` in `src/index/compat.rs` when schema, symbol extraction, or classpath collection changes require rebuilding existing documents, **even if the schema itself is unchanged**. Keep it unchanged for compatible releases. Verify that an incompatible index produces an actionable error and that `sync` performs the required rebuild.
 
 When changing updates, preserve these invariants:
 

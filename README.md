@@ -82,6 +82,10 @@ classpath-surfer sync --rebuild
 
 Use `sync --rebuild` whenever you explicitly need a full rebuild, even if the dependency inputs appear unchanged.
 
+### Upgrade to 0.11.0
+
+0.11.0 tracks export configuration changes and advances `INDEX_VERSION` to 3 because collection behavior changed. Run `classpath-surfer sync` once; the full rebuild happens automatically without `--rebuild`. Later changes to `configurations`, Gradle properties, wrapper versions, or other tracked inputs trigger re-export as needed.
+
 ## CLI
 
 ```text
@@ -243,7 +247,7 @@ graph TD
 2. **Record** — The manifest lists each artifact once and maps every exact project/configuration classpath to its ordered JAR list. Resolution failures are recorded explicitly.
 3. **Parse and index** — Each unique JAR is parsed for class names, methods, fields, descriptors, access flags, and Kotlin metadata. Symbols refer to their JAR; classpath membership stays in the manifest.
 4. **Query** — `--classpath` selects the JAR list for that exact project/configuration before symbols are filtered. Without it, queries span all collected classpaths.
-5. **Update safely** — Staleness checks include lockfiles, project build files, and convention plugin scripts from included builds. Updates identify artifacts by JAR rather than GAV alone, delete a JAR's old symbols before reindexing it, and replace the manifest only after the index commits.
+5. **Update safely** — Staleness checks include the exported `configurations` hash, lockfiles, Gradle properties and wrapper versions, project build files, and convention plugin scripts from included builds. Exporter, parser, or indexer behavior changes also advance `INDEX_VERSION`, even without a schema change. Updates identify artifacts by JAR rather than GAV alone, delete a JAR's old symbols before reindexing it, and replace the manifest only after the index commits.
 
 ## Claude Code Integration
 

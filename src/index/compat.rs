@@ -3,8 +3,10 @@
 use std::path::Path;
 
 /// Increment when existing documents or exported classpaths must be rebuilt.
-/// Independent of the package version. Releases before versioning have no marker.
-pub const INDEX_VERSION: u32 = 2;
+/// This includes exporter/parser/indexer behavior changes even when the schema is
+/// unchanged. Independent of the package version; releases before versioning have
+/// no marker.
+pub const INDEX_VERSION: u32 = 3;
 
 /// Missing or invalid markers require a full rebuild.
 pub(crate) fn stored_version(index_dir: &Path) -> std::io::Result<Option<u32>> {

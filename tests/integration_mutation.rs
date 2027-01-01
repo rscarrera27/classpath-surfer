@@ -76,7 +76,8 @@ fn outdated_index_requires_sync_then_rebuilds_once() {
     std::fs::write(project.join("settings.gradle"), "include ':lib'\n").unwrap();
     let initial = cli::sync::run_with_java_home(&project, false, Some(&java)).unwrap();
     let marker = project.join(".classpath-surfer/index/version");
-    std::fs::write(&marker, "1").unwrap();
+    let previous_version = (classpath_surfer::index::compat::INDEX_VERSION - 1).to_string();
+    std::fs::write(&marker, &previous_version).unwrap();
     let error = cli::require_index(&project).unwrap_err();
     let error = error.downcast::<CliError>().unwrap();
     assert_eq!(error.error_code, "INDEX_OUTDATED");
@@ -87,7 +88,7 @@ fn outdated_index_requires_sync_then_rebuilds_once() {
 
     let bad_home = project.join("missing-jdk");
     assert!(cli::sync::run_with_java_home(&project, false, Some(&bad_home)).is_err());
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), previous_version);
     let rebuilt = cli::sync::run_with_java_home(&project, false, Some(&java)).unwrap();
     assert_eq!(rebuilt.mode, "full");
     assert_eq!(rebuilt.symbols_indexed, initial.symbols_indexed);
@@ -247,6 +248,66 @@ fn java_library_class_directories_are_not_indexed_as_jars() {
     )
     .unwrap();
     assert_eq!(transitive.results.len(), 1);
+}
+
+#[test]
+fn configuration_changes_trigger_gradle_reexport() {
+    let java = require_jdk!("21");
+    let (_temp, project) = common::fresh_project("8.14");
+    std::fs::write(project.join("settings.gradle"), "include ':app'\n").unwrap();
+    std::fs::write(
+        project.join("app/build.gradle"),
+        "plugins { id 'java' }\nrepositories { mavenCentral() }\ndependencies {\n\
+         implementation 'com.google.code.gson:gson:2.11.0'\n\
+         testImplementation 'org.apache.commons:commons-lang3:3.17.0'\n}\n",
+    )
+    .unwrap();
+    cli::sync::run_with_java_home(&project, true, Some(&java)).unwrap();
+    assert!(
+        !common::read_manifest(&project)
+            .classpaths
+            .contains_key(":app:testCompileClasspath")
+    );
+
+    let mut config = classpath_surfer::config::Config::load(&project).unwrap();
+    config.configurations = [
+        "compileClasspath",
+        "runtimeClasspath",
+        "testCompileClasspath",
+        "testRuntimeClasspath",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    config.save(&project).unwrap();
+
+    // Changing only config.json must not be treated as a fresh no-op.
+    let output = cli::sync::run_with_java_home(&project, false, Some(&java)).unwrap();
+    assert_eq!(output.mode, "incremental");
+    let manifest = common::read_manifest(&project);
+    assert!(
+        manifest
+            .classpaths
+            .contains_key(":app:testCompileClasspath")
+    );
+    assert!(
+        manifest
+            .classpaths
+            .contains_key(":app:testRuntimeClasspath")
+    );
+    let test_symbols = cli::find::run(
+        &project,
+        &SearchQuery::with_types("org.apache.commons.lang3.StringUtils", &[SymbolKind::Class]),
+        Some(":app:testCompileClasspath"),
+    )
+    .unwrap();
+    assert_eq!(test_symbols.results.len(), 1);
+    assert_eq!(
+        cli::sync::run_with_java_home(&project, false, Some(&java))
+            .unwrap()
+            .mode,
+        "up_to_date"
+    );
 }
 
 #[test]

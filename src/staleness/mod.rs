@@ -1,4 +1,4 @@
-//! Index freshness checks for Gradle inputs and local file dependencies.
+//! Index freshness checks for export configuration, Gradle inputs, and local files.
 
 /// Build and convention-plugin script modification checks.
 pub mod buildfiles;
@@ -10,9 +10,13 @@ pub mod writer;
 use std::path::Path;
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 
+use crate::config::Config;
 use crate::index::compat;
 use crate::manifest::{ClasspathManifest, MANIFEST_FILE};
+
+pub(crate) const EXPORT_CONFIG_HASH_FILE: &str = "export-config-hash";
 
 /// Check the index format and all tracked dependency inputs.
 pub fn is_stale(project_dir: &Path) -> Result<bool> {
@@ -23,6 +27,9 @@ pub fn is_stale(project_dir: &Path) -> Result<bool> {
 pub(crate) fn dependencies_changed(project_dir: &Path) -> Result<bool> {
     let surfer_dir = project_dir.join(".classpath-surfer");
     if !surfer_dir.join(MANIFEST_FILE).exists() {
+        return Ok(true);
+    }
+    if export_config_changed(project_dir)? {
         return Ok(true);
     }
     if lockfile::check_lockfile(project_dir)? == Some(true) {
@@ -46,4 +53,26 @@ pub(crate) fn dependencies_changed(project_dir: &Path) -> Result<bool> {
     }
 
     buildfiles::check_build_files(project_dir)
+}
+
+/// Hash only settings that change which configurations Gradle exports.
+/// Decompiler and process-timeout settings do not invalidate symbol data.
+pub(crate) fn current_export_config_hash(project_dir: &Path) -> Result<String> {
+    let config = Config::load(project_dir)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"classpath-surfer export configurations v1\0");
+    hasher.update(serde_json::to_vec(&config.configurations)?);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn export_config_changed(project_dir: &Path) -> Result<bool> {
+    let path = project_dir
+        .join(".classpath-surfer")
+        .join(EXPORT_CONFIG_HASH_FILE);
+    let saved = match std::fs::read_to_string(path) {
+        Ok(saved) => saved,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(saved.trim() != current_export_config_hash(project_dir)?)
 }

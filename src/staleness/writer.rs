@@ -7,8 +7,9 @@ use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 use super::buildfiles::{collect_build_files, file_mtime, path_key};
+use super::{EXPORT_CONFIG_HASH_FILE, current_export_config_hash};
 
-/// Save lockfile state, participating project directories, and build input mtimes.
+/// Save export configuration, lockfile state, project directories, and input mtimes.
 pub fn update_markers(project_dir: &Path, export_dir: &Path) -> Result<()> {
     let surfer_dir = project_dir.join(".classpath-surfer");
     let lockfile = project_dir.join("gradle.lockfile");
@@ -56,6 +57,10 @@ pub fn update_markers(project_dir: &Path, export_dir: &Path) -> Result<()> {
     std::fs::write(
         surfer_dir.join("build-file-mtimes.json"),
         serde_json::to_string_pretty(&mtimes)?,
+    )?;
+    std::fs::write(
+        surfer_dir.join(EXPORT_CONFIG_HASH_FILE),
+        current_export_config_hash(project_dir)?,
     )?;
     Ok(())
 }

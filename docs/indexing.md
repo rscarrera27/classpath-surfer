@@ -130,7 +130,7 @@ classpath 배열은 심볼 문서의 필수 필드가 아니다. `--classpath` �
 | 버전과 스키마가 호환되고 모든 입력이 최신 상태 | Gradle 호출 없이 no-op |
 | 인덱스/매니페스트가 없거나 버전·필수 필드가 호환되지 않음 | 전체 리빌드 |
 | `--rebuild` 지정 | 입력이 같아도 전체 리빌드 |
-| 버전과 스키마가 호환되지만 lockfile 또는 빌드 스크립트 변경 | Gradle 실행 후 아티팩트 차이만 갱신 |
+| 버전과 스키마가 호환되지만 수집 설정, lockfile 또는 빌드 스크립트 변경 | Gradle 실행 후 아티팩트 차이만 갱신 |
 | 일부 configuration 해석 실패 | 실패와 원인을 매니페스트에 기록하고 보고 |
 
 조회 커맨드는 인덱스가 없거나 오래되었으면 `sync`를 안내한다. 갱신할 때는 인덱스를 커밋한 뒤 매니페스트와 변경 감지 정보를 교체한다.
@@ -151,4 +151,6 @@ compute_diff(current_manifest, previous_manifest)
 
 ## 변경 감지
 
-Lockfile 해시와 참여 프로젝트 빌드 파일의 수정 시각을 비교한다. Included build의 convention plugin 스크립트도 추적하여 의존성 버전이 convention plugin에서 바뀐 경우를 감지한다. 입력 변경이 있을 때만 Gradle 해석을 수행하며, 조회 커맨드에서 자동으로 수행하지 않는다.
+수집할 `configurations`의 SHA-256 해시(`export-config-hash`), lockfile 해시, 참여 프로젝트 빌드 파일의 수정 시각을 비교한다. `gradle.properties`와 wrapper 버전 파일도 추적하며, included build의 convention plugin 스크립트도 포함하여 의존성 버전이 convention plugin에서 바뀐 경우를 감지한다. Decompiler, `no_decompile`, timeout처럼 수집 결과와 무관한 설정은 해시에서 제외한다. 입력 변경이 있을 때만 Gradle 해석을 수행하며, 조회 커맨드에서 자동으로 수행하지 않는다.
+
+Exporter, 파서, 인덱서의 동작 변경은 스키마가 그대로여도 기존 문서를 재생성해야 하므로 `INDEX_VERSION`을 올린다. 설정 해시는 프로젝트별 수집 설정 변경을 감지하는 용도이며, 라이브러리 코드의 동작 변경을 대신하지 않는다.

@@ -91,7 +91,7 @@ An unknown classpath or one whose Gradle resolution failed is an error. Do not r
 
 ## Synchronize only on request
 
-`sync` handles first-time setup and incremental updates. It is a no-op when the index is fresh. Use `sync --rebuild` only for an explicitly requested full rebuild.
+`sync` handles first-time setup and incremental updates. It is a no-op when the index is fresh. Changing exported `configurations` also makes the index stale and requires `sync`; decompiler-only and timeout settings do not. Use `sync --rebuild` only for an explicitly requested full rebuild.
 
 ```bash
 classpath-surfer sync

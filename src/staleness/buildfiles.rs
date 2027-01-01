@@ -11,7 +11,9 @@ pub const BUILD_FILES: &[&str] = &[
     "build.gradle.kts",
     "settings.gradle",
     "settings.gradle.kts",
+    "gradle.properties",
     "gradle/libs.versions.toml",
+    "gradle/wrapper/gradle-wrapper.properties",
 ];
 
 /// Source directories that can contain precompiled convention plugin scripts.

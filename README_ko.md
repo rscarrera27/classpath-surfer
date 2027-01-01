@@ -82,6 +82,10 @@ classpath-surfer sync --rebuild
 
 의존성 입력이 그대로인 것 같아도 명시적으로 전체 리빌드가 필요하면 `sync --rebuild`를 사용하면 됩니다.
 
+### 0.11.0으로 업그레이드
+
+0.11.0은 수집 설정 변경을 추적하며, 수집 동작 변경에 따라 `INDEX_VERSION`을 3으로 올렸습니다. `classpath-surfer sync`를 한 번 실행하면 `--rebuild` 없이도 자동으로 전체 리빌드합니다. 이후 `configurations`, Gradle properties, wrapper 버전 등 추적 대상 입력이 바뀌면 필요한 재수집이 실행됩니다.
+
 ## CLI
 
 ```text
@@ -243,7 +247,7 @@ graph TD
 2. **기록** — 매니페스트는 각 아티팩트를 한 번씩 나열하고, 정확한 프로젝트/configuration classpath마다 순서가 유지된 JAR 목록을 연결합니다. 해석 실패도 명시적으로 기록합니다.
 3. **파싱 및 인덱싱** — 고유한 각 JAR에서 클래스명, 메서드, 필드, 디스크립터, 접근 플래그, Kotlin 메타데이터를 추출합니다. 심볼은 자신의 JAR를 참조하고 classpath 소속 정보는 매니페스트에 둡니다.
 4. **조회** — `--classpath`가 있으면 해당 프로젝트/configuration의 JAR 목록을 먼저 선택한 뒤 심볼을 필터링합니다. 없으면 수집한 모든 classpath를 조회합니다.
-5. **안전한 갱신** — 변경 감지에는 lockfile, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 포함합니다. 업데이트는 GAV만이 아니라 JAR로 아티팩트를 식별하고, JAR를 다시 인덱싱하기 전에 기존 심볼을 삭제하며, 인덱스를 커밋한 뒤에만 매니페스트를 교체합니다.
+5. **안전한 갱신** — 변경 감지에는 수집할 `configurations` 해시, lockfile, Gradle properties와 wrapper 버전, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 포함합니다. Exporter, 파서, 인덱서 동작이 바뀌면 스키마가 그대로여도 `INDEX_VERSION`을 올립니다. 업데이트는 GAV만이 아니라 JAR로 아티팩트를 식별하고, JAR를 다시 인덱싱하기 전에 기존 심볼을 삭제하며, 인덱스를 커밋한 뒤에만 매니페스트를 교체합니다.
 
 ## Claude Code 통합
 

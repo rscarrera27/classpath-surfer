@@ -225,6 +225,53 @@ fn local_jar_size_or_mtime_changes_mark_index_stale() {
 }
 
 #[test]
+fn export_configuration_changes_mark_index_stale_selectively() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    cli::sync::install(&project).unwrap();
+    let surfer = project.join(".classpath-surfer");
+    std::fs::create_dir_all(surfer.join("index")).unwrap();
+    std::fs::write(surfer.join("index/meta.json"), "{}").unwrap();
+    std::fs::write(
+        surfer.join("index/version"),
+        classpath_surfer::index::compat::INDEX_VERSION.to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        surfer.join("manifest.json"),
+        serde_json::to_string(&ClasspathManifest::empty()).unwrap(),
+    )
+    .unwrap();
+    let export = temp.path().join("export");
+    std::fs::create_dir(&export).unwrap();
+    classpath_surfer::staleness::writer::update_markers(&project, &export).unwrap();
+    assert!(!classpath_surfer::staleness::is_stale(&project).unwrap());
+
+    // Lookup/decompiler-only settings do not force a Gradle re-export.
+    let mut config = classpath_surfer::config::Config::load(&project).unwrap();
+    config.decompiler = classpath_surfer::source::decompiler::Decompiler::Vineflower;
+    config.no_decompile = true;
+    config.gradle_timeout = Some(1);
+    config.save(&project).unwrap();
+    assert!(!classpath_surfer::staleness::is_stale(&project).unwrap());
+
+    config.configurations.push("testCompileClasspath".into());
+    config.save(&project).unwrap();
+    assert!(classpath_surfer::staleness::is_stale(&project).unwrap());
+    classpath_surfer::staleness::writer::update_markers(&project, &export).unwrap();
+    assert!(!classpath_surfer::staleness::is_stale(&project).unwrap());
+
+    // Properties and wrapper changes can also alter the resolved artifact set.
+    std::fs::write(project.join("gradle.properties"), "example=true").unwrap();
+    assert!(classpath_surfer::staleness::is_stale(&project).unwrap());
+    assert!(
+        classpath_surfer::staleness::buildfiles::BUILD_FILES
+            .contains(&"gradle/wrapper/gradle-wrapper.properties")
+    );
+}
+
+#[test]
 fn glob_helpers_cover_prefix_suffix_and_wildcards() {
     assert_eq!(classify_glob("Foo*"), GlobShape::Prefix);
     assert_eq!(classify_glob("*List"), GlobShape::Suffix);

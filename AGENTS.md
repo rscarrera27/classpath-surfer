@@ -6,7 +6,7 @@ Gradle Java/Kotlin 프로젝트의 의존성 심볼을 정확한 classpath 단�
 
 - 알파 단계 — API, CLI 인터페이스, 구현 세부 사항, 기술 스택 모두 자유롭게 변경 가능
 - 하위 호환성 보장 불필요, 과감한 리팩터링 환영
-- 0.10.0은 코딩 에이전트와 자동화만 지원하며 `find`, `show`, `deps`, `sync` 네 커맨드만 제공
+- 현재 CLI는 코딩 에이전트와 자동화만 지원하며 `find`, `show`, `deps`, `sync` 네 커맨드만 제공
 
 ## Build & Test
 
@@ -45,7 +45,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps  # 문서 빌드 검증
 - 아티팩트는 GAV만이 아니라 JAR 파일로 식별한다. 로컬 JAR는 크기와 mtime도 비교한다.
 - 증분 인덱싱은 JAR 단위 diff를 사용한다. JAR의 기존 심볼을 삭제한 뒤 추가하고, 인덱스 커밋 후에만 매니페스트를 교체한다.
 - Source JAR는 `ArtifactResolutionQuery`로 정확한 버전에 대해 요청한다.
-- Staleness 검사는 lockfile 해시, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 포함한다.
+- Staleness 검사는 `configurations` 해시, lockfile, `gradle.properties`, wrapper 버전, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 포함한다. Decompiler/timeout 설정은 인덱스를 무효화하지 않는다.
 - 기본 출력은 텍스트이며 전역 `--json`만 구조화 JSON을 선택한다. TTY 여부로 인터페이스를 바꾸지 않는다.
 
 ## Code Style
@@ -116,7 +116,7 @@ Global:                        [--project-dir] [--json]
 - `src/model/mod.rs` — 도메인 타입(`SymbolKind`, `AccessLevel`, `SearchResult` 등)
 - `src/parser/` — JAR, classfile, descriptor 파싱, Kotlin 메타데이터 디코딩
 - `src/source/decompiler.rs` — `Decompiler` enum(`Cfr`/`Vineflower`) 및 디컴파일 실행
-- `src/staleness/` — lockfile 및 빌드 스크립트 변경 감지
+- `src/staleness/` — 수집 설정 해시, lockfile 및 빌드 스크립트 변경 감지
 - `.claude-plugin/` — Claude Code 플러그인 매니페스트(`plugin.json`, `marketplace.json`)
 - `agents/classpath-surfer.md` — 통합 Claude Code 에이전트
 - `skills/classpath-surfer/SKILL.md` — 네 커맨드를 모두 다루는 통합 Claude Code 스킬
@@ -133,6 +133,7 @@ Global:                        [--project-dir] [--json]
 - Handler는 `Result<XxxOutput>`을 반환하고, 텍스트 렌더러와 `--json` 분기를 함께 추가
 - CLI 계약이 바뀌면 영어/한국어 README와 통합 Claude Code 스킬·에이전트를 함께 갱신
 - 인덱스 스키마 변경 시 `src/index/schema.rs` 수정 후 reader/writer를 동기화하고 `src/index/compat.rs`의 `REQUIRED_FIELDS`를 갱신
+- Exporter, 파서, 인덱서 동작 변경 시 스키마가 그대로여도 `INDEX_VERSION`을 올려 기존 문서를 전체 리빌드
 - 커밋 전 `cargo clippy && cargo fmt -- --check` 통과 확인
 - 사용자 대면 문서(README, CONTRIBUTING, GitHub 템플릿 등)는 영어와 한국어를 공동 제1언어로 유지
 - CHANGELOG 파일 없음 — 릴리즈 노트는 GitHub Releases로 관리
