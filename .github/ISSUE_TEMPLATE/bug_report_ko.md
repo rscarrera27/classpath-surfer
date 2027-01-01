@@ -9,7 +9,7 @@ assignees: ""
 ## 환경
 
 - **OS**: (예: macOS 14.5, Ubuntu 24.04)
-- **Rust 버전**: (`rustc --version`)
+- 소스에서 빌드한 경우 Rust 버전(`rustc --version`)
 - **classpath-surfer 버전**: (`classpath-surfer --version` 또는 커밋 해시)
 - **Gradle 버전**: (`./gradlew --version`)
 - **JDK 버전**: (`java -version`)
@@ -34,4 +34,4 @@ assignees: ""
 
 ## 추가 정보
 
-기타 관련 정보 (프로젝트 구조, 설정 등).
+조회 결과가 예상과 다르면 실행한 명령, classpath, 종료 코드, `classpath-surfer sync` 전후 차이를 알려 주세요. stdout과 stderr를 구분하고 인증 정보와 비공개 경로는 가려 주세요.

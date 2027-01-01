@@ -1,14 +1,12 @@
-# Indexing Process
+# classpath 인덱싱과 갱신
 
-> Living document — 인덱싱 관련 코드 변경 시 함께 업데이트할 것.
+`sync`는 Gradle로 현재 classpath를 해석한다. `find`, `show`, `deps`는 마지막 동기화 결과를 읽는다. 파일 변경 검사는 조회 시 경고를 표시하는 데만 사용한다.
 
-## `sync` 생애주기
+## 최초 설정과 조회
 
-`sync`는 최초 설정과 이후 갱신을 모두 담당한다. `.classpath-surfer/config.json`이 없으면 기존 파일을 덮어쓰지 않고 기본 설정을 생성하며, `.classpath-surfer/init-script.gradle`을 준비한다. Gradle export 호출에서만 설정 캐시와 프로젝트 격리를 해제한다.
+`sync`는 기본 설정 파일이 없으면 생성하고 Gradle init script를 준비한다. 설정 캐시와 프로젝트 격리는 classpath를 추출하는 Gradle 호출에서만 해제한다.
 
-`sync`는 항상 Gradle로 classpath를 다시 해석하고 변경된 아티팩트만 갱신한다. 전체 리빌드를 강제하려면 `sync --rebuild`를 사용한다.
-
-`find`, `show`, `deps`는 Gradle을 실행하지 않는다. 인덱스나 매니페스트가 없거나 호환되지 않으면 `classpath-surfer sync`를 안내하는 오류를 반환한다. 변경이 감지되거나 최신성 확인에 실패하면 stderr에 경고하고 마지막으로 동기화한 인덱스를 조회한다.
+인덱스나 매니페스트가 없거나 호환되지 않으면 조회는 종료 코드 3과 함께 `classpath-surfer sync`를 안내한다. 추적 대상이 바뀌거나 파일 검사가 실패하면 stderr에 경고하고 조회를 계속한다.
 
 ## 정확한 classpath와 매니페스트
 
@@ -16,6 +14,9 @@ classpath의 식별자는 Gradle 프로젝트 경로와 configuration 이름의 
 
 ```text
 .classpath-surfer/
+├── config.json
+├── init-script.gradle
+├── sync-hints.json
 ├── manifest.json
 └── index/
 ```
@@ -38,7 +39,7 @@ failures:   [{ classpath, cause }]
 
 ## Gradle 수집과 source JAR
 
-루트 태스크는 JVM 하위 프로젝트와 `includeBuild`로 연결된 빌드의 export 태스크를 실행한다. 각 모듈은 실행별 임시 디렉터리에 고유한 파일을 작성한다. 같은 이름의 모듈도 서로 덮어쓰지 않으며 이전 실행 결과가 섞이지 않는다. Gradle이 보고한 프로젝트 경로를 사용해 빌드 파일의 수정 시각을 기록한다.
+루트 태스크는 JVM 하위 프로젝트와 `includeBuild`로 연결된 빌드의 export 태스크를 실행한다. 각 모듈은 실행별 임시 디렉터리에 고유한 파일을 작성한다. 같은 이름의 모듈도 서로 덮어쓰지 않으며 이전 실행 결과가 섞이지 않는다. Gradle이 알려 준 프로젝트 경로 중 기본 루트 바깥에 있는 경로도 변경 감지에 포함한다.
 
 Source JAR는 `ArtifactResolutionQuery`로 요청한다. 쿼리에 정확한 group, artifact, version을 지정하므로 compile/runtime configuration의 버전이 다를 때도 conflict resolution으로 한 버전만 선택되지 않는다. 각 바이너리 아티팩트는 자신의 정확한 버전에 대응하는 source JAR와 연결된다.
 
@@ -56,7 +57,7 @@ Artifact { gav, jar, sourceJar }
   └─ jar ──▶ process_class_files()
                 │
                 └─ 각 .class 파일:
-                    extract_symbols(bytes, artifact identity) ──▶ Vec<SymbolDoc>
+                    extract_symbols(bytes, gav) ──▶ Vec<SymbolDoc>
                       │
                       └─ (package, source_file_name)으로 SourceTable 조회
                           → has_source / source_path 설정
@@ -121,36 +122,23 @@ classpath 배열은 심볼 문서의 필수 필드가 아니다. `--classpath` �
 | `index/compat.rs` | `INDEX_VERSION` 비교와 `REQUIRED_FIELDS` 필수 필드 목록 |
 | `manifest/` | 아티팩트, 정확한 classpath, 해석 실패 기록 및 차분 |
 
-## 갱신 방식 결정
+## 증분 갱신과 전체 리빌드
 
-인덱스 버전은 CLI 릴리스와 독립적인 정수다. 스키마, 심볼 추출 방식, classpath 수집 방식이 기존 문서와 호환되지 않게 바뀌면 버전을 올린다.
+인덱스·매니페스트가 없거나 포맷이 호환되지 않거나 `--rebuild`를 지정한 경우 전체를 다시 만든다. 그 외에는 `compute_diff`가 JAR 경로를 기준으로 이전 매니페스트와 새 매니페스트를 비교한다.
 
-| 조건 | `sync` 동작 |
-|------|-------------|
-| Gradle 해석 결과가 이전과 같음 | 심볼 재인덱싱 없이 변경 감지 정보 갱신 |
-| 인덱스/매니페스트가 없거나 버전·필수 필드가 호환되지 않음 | 전체 리빌드 |
-| `--rebuild` 지정 | 입력이 같아도 전체 리빌드 |
-| 이전 매니페스트와 해석 결과가 다름 | 매니페스트를 갱신하고 변경된 JAR만 인덱스에 반영 |
-| 일부 configuration 해석 실패 | 실패와 원인을 매니페스트에 기록하고 보고 |
+| 분류 | 처리 |
+|---|---|
+| `added` | 재시도 시 중복되지 않게 같은 경로의 문서를 삭제한 뒤 새 심볼을 추가한다. |
+| `changed` | 좌표, 소스 경로 또는 로컬 JAR의 크기·수정 시각이 달라진 파일의 심볼을 교체한다. |
+| `removed` | 해당 JAR의 심볼을 삭제한다. |
+| `unchanged` | 심볼을 그대로 둔다. classpath 소속이나 순서만 달라졌으면 매니페스트만 갱신한다. |
 
-변경 감지는 조회 시 참고용이다. 의존성을 변경한 에이전트는 경고가 없어도 직접 `sync`를 실행한다. 갱신할 때는 인덱스를 커밋한 뒤 매니페스트와 변경 감지 정보를 교체한다.
+심볼 변경을 먼저 커밋하고 새 매니페스트를 원자적으로 교체한 뒤 변경 감지 기준을 기록한다. 전체 리빌드는 `full`, 매니페스트만 바뀐 경우를 포함한 증분 갱신은 `incremental`, 해석 결과가 동일하면 `up_to_date`를 반환한다. 모든 모드에서 `failures`를 별도로 확인한다.
 
-## 증분 인덱싱과 재시도 안전성
-
-이전 매니페스트와 새 매니페스트를 **JAR 아티팩트 단위**로 비교한다.
-
-```text
-compute_diff(current_manifest, previous_manifest)
-  → added:     새 JAR       → 아티팩트 심볼 인덱싱
-  → removed:   제거된 JAR   → 해당 JAR의 심볼 삭제
-  → unchanged: 변경 없음    → 심볼 인덱싱 생략
-  → remapped:  classpath만 변경 → 매니페스트 연결만 갱신
-```
-
-같은 작업을 재시도해도 문서가 중복되지 않도록 JAR의 새 심볼을 추가하기 전에 기존 심볼을 삭제한다. 인덱스 커밋이 성공하기 전에는 새 매니페스트를 활성화하지 않는다. 이 순서를 통해 실패 후 다시 `sync`를 실행해도 이전의 일관된 상태를 사용하거나 작업을 안전하게 반복할 수 있다.
+`INDEX_VERSION`은 CLI 버전과 독립적이다. 스키마, exporter, 파서, 인덱서의 동작이 바뀌어 기존 문서를 다시 만들어야 할 때 올린다. 조회 경고 기준만 바뀌면 기존 인덱스를 재사용한다.
 
 ## 변경 감지
 
-`sync`는 `.classpath-surfer/sync-hints.json`에 수집할 `configurations`, `sync_hint_paths`, 외부 프로젝트 루트, 일치한 파일의 경로·크기·수정 시각을 기록한다. 조회 시 이 정보가 달라지면 기존 인덱스가 오래됐을 가능성을 stderr에 알린다. 추적 목록을 지정하면 기본값을 대체하며 `[]`는 파일 검사를 끈다. 로컬 JAR는 필요할 때만 패턴에 넣는다. 실제 동기화에서는 패턴과 무관하게 해석된 로컬 JAR의 크기와 수정 시각을 비교한다.
+`sync-hints.json`은 `configurations`, `sync_hint_paths`, 외부 프로젝트 루트와 일치한 파일의 경로·크기·수정 시각을 저장한다. 패턴을 생략하면 [기본 설정](../README_ko.md#설정)을 사용한다. 명시한 목록은 기본값을 대체하고, 빈 배열은 파일 검사만 끈다. 로컬 JAR도 조회 시 경고가 필요할 때만 패턴에 넣는다.
 
-Exporter, 파서, 인덱서의 동작 변경은 스키마가 그대로여도 기존 문서를 재생성해야 하므로 `INDEX_VERSION`을 올린다. 조회 경고 기준만 바꾸면 기존 인덱스를 재사용할 수 있다.
+환경 변수나 원격 저장소의 변경은 이 검사로 알 수 없다. 에이전트는 의존성을 바꾸거나 최신성이 의심될 때 경고가 없어도 직접 `sync`를 실행한다.

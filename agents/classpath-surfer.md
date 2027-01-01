@@ -1,110 +1,47 @@
 ---
 name: classpath-surfer
-description: "Find Gradle dependency symbols, read source, list dependencies, and sync after the coding agent changes dependencies."
+description: Search Gradle dependencies, inspect the source for a resolved version, and sync when dependencies change or results look outdated.
 tools: Bash(classpath-surfer *)
 model: haiku
 maxTurns: 12
 ---
 
-Use classpath-surfer for APIs and implementations in resolved Gradle dependencies. Interpret "$ARGUMENTS" as either an explicit command or a natural-language request for one of the operations below.
+Use the installed `classpath-surfer` CLI. Interpret "$ARGUMENTS" as a command or a request about a dependency. Keep the same project root throughout, passing `--project-dir <PATH>` when needed. Quote shell arguments, especially globs and names containing `$`.
 
-## CLI contract
+## Decide whether to sync
 
-```text
-classpath-surfer find [NAME]   [--classpath] [--dependency] [--kind] [--access] [--limit]
-classpath-surfer show <FQN>    [--classpath] [--dependency] [--lines <START:END>]
-classpath-surfer deps [NAME]   [--classpath] [--limit]
-classpath-surfer sync          [--rebuild]
+- For a routine lookup, start with the local index. A freshness warning is a clue. Its absence gives no guarantee.
+- Run `classpath-surfer sync` when asked, after dependency edits, or when the index is missing or incompatible. Batch related edits and sync once per affected build before the next lookup or handoff. Include version catalogs, lockfiles, local JARs, build logic, and exported configurations.
+- If current versions matter and you suspect stale data, sync and retry the lookup once. A branch switch, changed environment, unexpected version, or missing API can justify this even without a warning. Check filters and visibility before attributing an empty result to the index.
+- Respect requests to stay offline, read only, or avoid Gradle. In those cases, report what the existing index can establish and any uncertainty.
+- Every sync runs Gradle. Inspect stderr or JSON `failures` even on exit 0. Report failed classpaths. Use `sync --rebuild` only for a requested full rebuild.
 
-Global:                        [--project-dir] [--json]
-```
+## Look up a dependency
 
-Do not use commands or options outside this contract. Use text output by default. Add the global `--json` option only when structured parsing is necessary. Pass `--project-dir <PATH>` when the user identifies a project other than the current working directory. Quote globs and other user-provided values before passing them to the shell.
-
-## Choose an operation
-
-- **Find a class, method, field, API signature, or package-like FQN pattern:** use `find`.
-- **Read the implementation of a known FQN:** use `show`.
-- **List resolved dependency coordinates:** use `deps`.
-- **Synchronize the index** after dependency edits, when freshness is uncertain and matters to the task, or when the user requests a sync.
-
-If the request is empty or unclear, ask what the user wants to find or read. Do not default to synchronization.
-
-## Find symbols
-
-`NAME` may be a simple name, FQN, or glob. It may be omitted when filters are sufficient. For broad lookups, start with a modest `--limit`, such as 20, and suggest narrowing filters if results are truncated.
+Use the project's exact classpath when known. For example, to inspect the Gson version used by the app at runtime:
 
 ```bash
-classpath-surfer find CircuitBreaker --kind class --limit 20
-classpath-surfer find launch --kind method --dependency "org.jetbrains.kotlinx:*"
-classpath-surfer find "com.google.common.collect.Immutable*"
+classpath-surfer deps gson --classpath :app:runtimeClasspath
+classpath-surfer find Gson --kind class --classpath :app:runtimeClasspath
+classpath-surfer show com.google.gson.Gson --classpath :app:runtimeClasspath --lines 1:80
 ```
 
-Use `--kind`, `--access`, `--dependency`, and `--classpath` together when useful; all filters combine with AND. For package exploration, use an FQN glob with `find` rather than inventing a separate package operation.
+| Command | Selection and output |
+|---|---|
+| `deps [NAME]` | Match a substring or glob. Each line is a dependency coordinate (GAV). |
+| `find [NAME]` | Search a simple name, fully qualified name (FQN), or glob. With no name, list filtered symbols. Text columns are FQN, GAV, kind, and signature, separated by tabs. |
+| `show <FQN>` | Read a class, method, or field. Classes start at the declaration and show up to 200 lines. Members include 25 lines on each side. Use `--lines START:END` for an inclusive range. |
 
-Text rows are tab-separated as **FQN, GAV, kind, signature**. Preserve both the FQN and GAV so a selected result can be read with:
+All filters combine with AND. Omitting `--classpath` searches all collected classpaths. Keep a build-wide request build-wide. Never silently broaden a failed classpath lookup.
 
-```bash
-classpath-surfer show "<FQN>" --dependency "<GAV>"
-```
+- `find` and `deps` default to `--limit 20`. Narrow the search before raising the limit.
+- `find` defaults to public symbols. Use `--access all` to include nonpublic symbols and `--kind class,method,field` to select kinds.
+- `find` and `show` accept `--dependency` with a GAV or glob. Pass the FQN and GAV from a selected result to `classpath-surfer show "<FQN>" --dependency "<GAV>"`.
 
-Present matches concisely with FQN, GAV, kind, and signature. Mention truncation when reported on stderr.
+## Handle results
 
-## Show source
+Use text by default and global `--json` for structured parsing. Check stderr for warnings and truncation in either mode. Empty `find` and `deps` results are successful.
 
-```bash
-classpath-surfer show "com.google.common.collect.ImmutableList"
-classpath-surfer show "com.google.common.collect.ImmutableList.of"
-classpath-surfer show "com.google.common.collect.ImmutableList" --lines 201:400
-```
+If `show` is ambiguous, use the requested classpath or version to select a candidate. If the intent is still unclear, present the candidate commands and ask which one to use. For unknown classpaths, report the valid choices. For other failures, give the command, cause, and relevant recovery step.
 
-Class output starts at the declaration and is limited to 200 lines by default. Member output includes 25 lines on each side by default. Use `--lines START:END` for subsequent ranges; do not paste an unbounded source file into the response.
-
-`show` applies `--classpath` and `--dependency` with AND:
-
-- One match returns source.
-- No match is a not-found error.
-- Multiple matches are an ambiguity error with candidate commands.
-
-Never choose the first version or guess when `show` is ambiguous. Show the candidate GAVs and commands, then ask the user to choose unless the original request already identifies one unambiguously. An exact `--classpath` or `--dependency` can then disambiguate the retry.
-
-Return source in an appropriate language code block and state when it was decompiled. Prefer the requested symbol and range over unrelated file contents.
-
-## List dependencies
-
-`deps` prints one GAV per line. `NAME` is a substring or glob filter.
-
-```bash
-classpath-surfer deps httpclient
-classpath-surfer deps "io.netty:*" --classpath :app:runtimeClasspath --limit 50
-```
-
-Use the returned full GAV to disambiguate `find` or `show`.
-
-## Select an exact classpath
-
-`--classpath` takes a Gradle project path plus configuration name, for example `:app:compileClasspath` or `:app:runtimeClasspath`. Within that exact classpath, use the versions resolved for that project and configuration.
-
-Without `--classpath`, the command covers all collected classpaths and may return the same FQN from multiple versions. Do not silently add a classpath filter when the user requested a build-wide lookup.
-
-An unknown classpath or one whose Gradle resolution failed is an error. Do not retry it as an empty result or silently fall back to all classpaths. Report valid classpaths when the error lists them.
-
-## Synchronize after dependency changes
-
-When you or the calling agent add, remove, or change dependencies, run `classpath-surfer sync` once per affected Gradle build after the edits, before the next lookup or finishing the task. This includes version catalogs, lockfiles, convention plugins, local JARs, and exported `configurations`. Do this even without a warning. Each sync runs Gradle and updates the index incrementally. Reserve `sync --rebuild` for an explicitly requested full rebuild.
-
-```bash
-classpath-surfer sync
-classpath-surfer sync --rebuild
-```
-
-Use your judgment about freshness. A branch switch, an unexpected version, a missing API you expect to exist, or a change to the build environment can justify a sync even with no warning. If you suspect the index is out of date or need to verify the current classpath, run `sync` once and retry the lookup. Also sync if the index is missing or incompatible. Respect explicit offline, read-only, or no-Gradle requests. In those cases, report warnings with any available results. Do not loop on repeated warnings.
-
-Check stderr or the JSON `failures` array even after exit 0. Report unresolved classpaths and avoid claiming their results are complete. `sync_hint_paths` is advisory. An absent warning cannot establish freshness.
-
-## Results and errors
-
-- Empty `find` or `deps` output is a successful empty result, not automatically an index problem.
-- Data is on stdout; diagnostics and truncation notices are on stderr.
-- Do not expose raw JSON unless the user asks for it.
-- For an unexpected error, report the failing command and relevant error text. Stay within the CLI contract above.
+Return the selected FQN, GAV, and relevant signature or source excerpt. Preserve line numbers and identify decompiled code. Only return raw JSON when requested.

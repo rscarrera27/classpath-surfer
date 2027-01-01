@@ -27,13 +27,14 @@ protoc --version
 
 ```bash
 cargo build                        # 빌드 (proto 자동 컴파일 포함)
-cargo test --test unit             # 유닛 테스트 (JDK 불필요)
+cargo test --lib --test unit       # 유닛 테스트 (JDK 불필요)
+cargo test --doc                   # 문서 예제
 cargo test --test integration \
   --test integration_mutation \
   --test cli                       # 인테그레이션 + E2E (JDK 21 필요)
 cargo test --test matrix \
   -- --test-threads=1              # JDK/Gradle 호환 매트릭스
-cargo clippy                       # 린트
+cargo clippy -- -D warnings        # 린트
 cargo fmt -- --check               # 포맷 검사
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps  # 문서 빌드 검증
 ```
@@ -55,7 +56,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps  # 문서 빌드 검증
 - 사용자 대면 메시지는 `eprintln!`, 데이터 출력은 `println!`으로 stdout/stderr를 분리
 - CLI 파싱에 clap derive 매크로 사용 (`ValueEnum`으로 열거형 옵션 검증)
 - `#![deny(missing_docs)]` 적용 — 모든 `pub` 아이템에 `///` 문서 주석 필수
-- Decompiler, configurations, no_decompile, Gradle timeout은 `.classpath-surfer/config.json`으로 설정
+- 디컴파일러, 수집할 configuration, `sync_hint_paths`, Gradle timeout은 `.classpath-surfer/config.json`으로 설정
 
 ## CLI Contract
 
@@ -85,13 +86,13 @@ Global:                        [--project-dir] [--json]
 - 결과 순서를 안정적으로 유지하고, 닫힌 파이프에서 패닉 없이 종료한다.
 - 구조화 출력은 `Serialize` 가능한 `XxxOutput`을 사용하고 JSON 필드는 snake_case로 유지한다.
 
-### Sync 및 에러
+### 동기화와 조회
 
-- `sync`는 항상 Gradle을 실행하고 이전 매니페스트와 비교해 증분 갱신한다. 의존성을 변경한 에이전트는 경고가 없어도 다음 조회 또는 작업 완료 전에 해당 빌드에서 직접 `classpath-surfer sync`를 실행한다. 브랜치 전환이나 예상과 다른 버전 등으로 최신성이 의심되는 경우에도 경고와 무관하게 동기화하고 다시 조회한다.
-- `sync --rebuild`는 명시적 전체 리빌드다.
-- `sync`는 configuration 해석 실패를 기록하고 보고한다.
-- 조회 커맨드는 Gradle을 실행하지 않는다. 변경 감지 또는 최신성 확인 실패 시 stderr에 경고하고 마지막으로 동기화한 인덱스를 조회한다. 인덱스나 매니페스트가 없거나 호환되지 않으면 `classpath-surfer sync`를 안내하는 오류를 반환한다.
-- `show`는 일치 항목이 없으면 not-found, 여러 개면 모호성 오류를 반환한다.
+- `sync`는 항상 Gradle을 실행하고 이전 매니페스트와 비교해 증분 갱신한다. `sync --rebuild`는 전체를 다시 빌드한다.
+- 조회 명령은 Gradle을 실행하지 않는다. 변경 감지 또는 최신성 확인 실패 시 stderr에 경고하고 기존 인덱스를 조회한다.
+- 인덱스나 매니페스트가 없거나 호환되지 않으면 `classpath-surfer sync`를 안내한다.
+- 에이전트는 의존성을 바꾼 뒤 다음 조회 또는 작업 완료 전에 빌드별로 한 번 동기화한다. 브랜치를 전환했거나 예상과 다른 버전이 나와 최신성이 의심되면 경고가 없어도 직접 동기화하고 다시 조회한다.
+- `sync`의 종료 코드가 0이어도 stderr 또는 JSON의 `failures`에서 configuration 해석 실패를 확인한다.
 
 ### Exit code
 

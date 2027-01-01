@@ -28,21 +28,7 @@ Which version of a library does `:app:runtimeClasspath` use? Where is a method d
 
 The four-command CLI is designed for coding agents and automation. It returns compact text by default and structured JSON with `--json`.
 
-## Features
-
-| | Feature | Description |
-|---|---------|-------------|
-| :mag: | **Symbol search** | Find symbols by name, FQN, or glob; filter by kind, dependency, access level, and exact classpath |
-| :dart: | **Classpath-accurate versions** | Select a Gradle project path and configuration such as `:app:runtimeClasspath`, rather than a build-wide `compile` or `runtime` label |
-| :zap: | **Incremental synchronization** | Each `sync` resolves Gradle classpaths and reindexes only new or changed JARs |
-| :globe_with_meridians: | **Kotlin signatures** | Decode `@kotlin.Metadata` protobuf to display native Kotlin signatures such as `suspend fun` and `data class` |
-| :package: | **JVM-language agnostic** | Read symbols from dependencies written in Java, Kotlin, Scala, Groovy, Clojure, and other JVM languages |
-| :page_facing_up: | **Bounded source lookup** | Read source JARs when available, otherwise decompile with CFR or Vineflower; class and member output is bounded by default |
-| :robot: | **Agent-first output** | Stable, pipe-friendly text with data on stdout and diagnostics on stderr; optional JSON and classified exit codes |
-
 ## Quick Start
-
-### Install
 
 > [!NOTE]
 > Pre-built binaries are currently available for **Apple Silicon (aarch64) only**. For other platforms or building from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -51,30 +37,17 @@ The four-command CLI is designed for coding agents and automation. It returns co
 brew install rscarrera27/tap/classpath-surfer
 ```
 
-The binary is also installed as **`cpsurf`**, which can be used anywhere in place of `classpath-surfer`:
-
-```bash
-cpsurf find ImmutableList   # same as: classpath-surfer find ImmutableList
-```
-
-### Set up or update a project
+Homebrew also installs the shorter `cpsurf` alias. The examples below assume a Gradle project with an `:app` module that uses Gson.
 
 ```bash
 cd your-gradle-project
 classpath-surfer sync
+classpath-surfer deps gson --classpath :app:runtimeClasspath
+classpath-surfer find Gson --kind class --classpath :app:runtimeClasspath
+classpath-surfer show com.google.gson.Gson.fromJson --classpath :app:runtimeClasspath
 ```
 
-Each `sync` runs Gradle, even if no tracked files have changed. It handles first-time setup, updates classpath membership, removes obsolete symbols, and indexes only new or changed JARs. The JSON mode `up_to_date` means Gradle ran and the resolved manifest was unchanged.
-
-`find`, `show`, and `deps` read the last synced index without starting Gradle. If tracked inputs change or the freshness check fails, a warning goes to stderr and the query continues with its usual output and exit status. Detection is best effort. Run `classpath-surfer sync` after dependency changes even if there is no warning. A missing or incompatible index or manifest still blocks lookup.
-
-The exporter disables Gradle's configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
-
-Gradle resolution failures are recorded and reported by `sync`; they are not silently treated as empty classpaths. Selecting a classpath that failed to resolve is an error.
-
-### Upgrade to 0.12.0
-
-0.12.0 reads 0.11.0 indexes directly (format 3). Run `classpath-surfer sync` once to initialize the new freshness checks and clear the initial warning. Older formats rebuild automatically. Reserve `sync --rebuild` for an explicit full rebuild.
+`sync` resolves dependencies and creates a local index. The next three commands identify the resolved version, find the class, and open the method source. Replace `:app:runtimeClasspath` with your project's classpath or omit the filter to search across modules.
 
 ## CLI
 
@@ -87,125 +60,65 @@ classpath-surfer sync          [--rebuild]
 Global:                        [--project-dir] [--json]
 ```
 
-| Command | Purpose |
-|---------|---------|
-| `find` | Find symbols by name, FQN, or glob. With no `NAME`, list symbols allowed by the filters |
-| `show` | Print source for one fully qualified symbol |
-| `deps` | List dependencies, one GAV per line. `NAME` matches a substring or glob |
-| `sync` | Always resolve classpaths with Gradle and update the index incrementally |
+Use `--project-dir <PATH>` to select a Gradle root. All filters combine with AND. A classpath is a Gradle project path plus a configuration name, such as `:app:compileClasspath`. Without `--classpath`, lookups span every collected classpath, so a symbol may appear in several versions.
 
-`--project-dir <PATH>` selects the Gradle project directory. `--json` selects structured JSON output. These are the only global options; text is the default everywhere.
+### Check versions with `deps`
 
-### Select the exact classpath
-
-A classpath belongs to one Gradle project and one configuration. Pass that exact pair to `--classpath`:
+Each line gives the group, artifact, and version (GAV) of a resolved module, or a local file identifier. Match a substring or a quoted glob. Both `deps` and `find` return up to 20 results by default.
 
 ```bash
-classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath
-classpath-surfer deps httpclient --classpath :app:compileClasspath
+classpath-surfer deps gson
+classpath-surfer deps "io.netty:*" --classpath :app:runtimeClasspath --limit 50
 ```
 
-The value uses Gradle's own notation: project path followed by configuration name. An exact classpath identifies the dependency versions resolved for that project and configuration, avoiding a same-named class from another project's version.
+### Find symbols with `find`
 
-Without `--classpath`, commands cover **all collected classpaths** in the build. This is useful for broad discovery, but the same FQN can occur in multiple dependency versions.
-
-An unknown classpath is an error that lists the valid classpaths for the project. A classpath that Gradle failed to resolve is also an error, not an empty result.
-
-### Find symbols
+Search by name, CamelCase token, fully qualified name (FQN), or glob. Omit the name to browse the symbols in a dependency. The index covers JVM languages including Java, Kotlin, Scala, Groovy, and Clojure.
 
 ```bash
-# Search by simple name
-classpath-surfer find ImmutableList
-
-# CamelCase token matching finds ImmutableList, ImmutableMap, ImmutableSet, etc.
 classpath-surfer find Immutable
-
-# Search an FQN or FQN glob
-classpath-surfer find com.google.common.collect.ImmutableList
-classpath-surfer find "com.google.common.collect.Immutable*"
-
-# Combine filters with AND
+classpath-surfer find "com.google.common.collect.Immutable*" --kind class
 classpath-surfer find launch --kind method --dependency "org.jetbrains.kotlinx:*"
-classpath-surfer find "Http*Client" --kind class --access public
-
-# List symbols in a dependency without a NAME query
-classpath-surfer find --dependency "com.google.guava:guava:*"
-
-# Keep agent context and script input bounded
-classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath --kind class --limit 20
+classpath-surfer find --dependency "com.google.guava:guava:*" --access all --limit 10
 ```
 
-`--dependency` narrows results by GAV pattern, `--kind` by symbol kind, and `--access` by access level. All supplied filters are combined with AND.
+- `--kind` accepts `class`, `method`, and `field`. Separate multiple values with commas.
+- `--access` defaults to `public`. Use `protected`, `package-private`, `private`, a comma-separated list, or `all`.
+- Text columns are **FQN, GAV, kind, signature**, separated by tabs. JSON also exposes Kotlin signatures when decoded from `@kotlin.Metadata`.
 
-Text output contains one tab-separated result per line. The columns are **FQN**, **GAV**, **kind**, and **signature**, in that order. The first two columns can be passed directly to `show`:
+### Read source with `show`
+
+Pass the FQN from `find`. Use `--dependency` with the GAV to select a version. If multiple JARs match, `show` lists candidate commands. Narrow the query by dependency or exact classpath.
 
 ```bash
-classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath --kind class |
-  while IFS=$'\t' read -r fqn gav _; do
-    classpath-surfer show "$fqn" --dependency "$gav"
-  done
+classpath-surfer show com.google.gson.Gson --dependency com.google.code.gson:gson:2.11.0
+classpath-surfer show com.google.gson.Gson.fromJson
+classpath-surfer show com.google.gson.Gson --lines 201:400
 ```
 
-### Show source
+Classes start at the declaration and show up to 200 lines. Methods and fields include 25 lines on each side. `--lines START:END` uses inclusive, one-based source line numbers. If matching source is unavailable, `show` can decompile the class with CFR or Vineflower.
 
-```bash
-# A class: up to 200 lines, starting at its declaration
-classpath-surfer show com.google.common.collect.ImmutableList
+### Refresh the index with `sync`
 
-# A method or field: 25 lines on each side of the member
-classpath-surfer show com.google.common.collect.ImmutableList.of
+Run `classpath-surfer sync` after dependency changes or whenever a result looks outdated. Every sync runs Gradle. It reindexes new and changed JARs, removes obsolete symbols, and updates classpath membership. Use `sync --rebuild` to force a full rebuild.
 
-# Read an explicit source-file range
-classpath-surfer show com.google.common.collect.ImmutableList --lines 201:400
+| Signal | What to do |
+|---|---|
+| `The index may be stale` on stderr | The lookup still uses the last synced index. Sync if you need current results. A missing warning cannot guarantee freshness. |
+| Missing or incompatible index or manifest | Run `sync` and retry. Older index formats rebuild automatically. |
+| Unknown classpath | Choose one of the listed project/configuration pairs. |
+| Resolution failure | Inspect stderr or JSON `failures` even after exit 0. Fix the Gradle issue and sync again. Queries that include failed classpaths return an error. |
 
-# Restrict the lookup to one dependency version and one exact classpath
-classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker \
-  --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.1.0 \
-  --classpath :app:runtimeClasspath
-```
-
-`show` uses a source JAR when available and otherwise decompiles with CFR (the default) or Vineflower. Kotlin source is shown as Kotlin when it is available.
-
-`show` combines `--classpath` and `--dependency` with AND and never guesses between candidates:
-
-- **One match:** print its source.
-- **No match:** return a not-found error.
-- **Several matches:** return an ambiguity error with a runnable command for each candidate.
-
-For example, a build-wide lookup can find two versions:
-
-```text
-error: 2 dependencies contain io.github.resilience4j.circuitbreaker.CircuitBreaker
-  classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.1.0
-  classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.2.0
-```
-
-Choose the intended GAV, or narrow the original query with an exact `--classpath`, and run the corresponding command.
-
-### List dependencies
-
-```bash
-# Every indexed dependency, one GAV per line
-classpath-surfer deps
-
-# Substring match
-classpath-surfer deps httpclient
-
-# Glob match
-classpath-surfer deps "io.netty:*"
-
-# Only dependencies on one exact classpath
-classpath-surfer deps --classpath :app:runtimeClasspath --limit 50
-```
+**Upgrading from 0.11.0** — Index format 3 is compatible. Run `sync` once to initialize file checks. Your existing configuration is preserved.
 
 ### JSON and automation
 
-Use the global `--json` flag when structured output is easier to consume than text:
+Use `--json` for structured results and error details.
 
 ```bash
-classpath-surfer --json find CircuitBreaker --classpath :app:runtimeClasspath --limit 20
-classpath-surfer --json show com.google.common.collect.ImmutableList --lines 1:200
-classpath-surfer --project-dir /path/to/gradle-project deps guava
+classpath-surfer --json find Gson --classpath :app:runtimeClasspath --limit 20
+classpath-surfer --json show com.google.gson.Gson --lines 1:200
+classpath-surfer --project-dir /path/to/gradle-project --json deps gson
 ```
 
 Only data goes to stdout. Diagnostics, match-count summaries, and truncation notices go to stderr. Result ordering is stable, and closing a pipe early does not cause a broken-pipe panic.
@@ -215,42 +128,11 @@ Only data goes to stdout. Diagnostics, match-count summaries, and truncation not
 | 0 | Success. `find` and `deps` also return 0 when they have no results |
 | 1 | General failure |
 | 2 | Usage error, such as invalid arguments |
-| 3 | Resource unavailable, including a missing or incompatible index or manifest or an unmatched `show` symbol |
+| 3 | Missing resource, incompatible index, or no match for `show` |
 
-## How It Works
-
-```mermaid
-graph TD
-    A["sync\nGradle init script"] --> B[".classpath-surfer/manifest.json"]
-    B --> B1["artifacts: JAR + source JAR"]
-    B --> B2["classpaths: exact project/configuration"]
-    B --> B3["failures: resolution errors"]
-    B1 --> C["cafebabe .class parsing\n+ Kotlin metadata"]
-    C --> D["Tantivy symbol index\nFQN · name · kind · signature · JAR"]
-    B2 --> E["classpath-aware filtering"]
-    D --> E
-    E --> F1["find / deps"]
-    E --> F2["show\nsource JAR or decompiler"]
-```
-
-1. **Resolve** — `sync` collects the configured Gradle configurations for JVM modules in the main build and included builds. Source JARs are requested for exact dependency versions with `ArtifactResolutionQuery`.
-2. **Record** — The manifest lists each artifact once and maps every exact project/configuration classpath to its ordered JAR list. Resolution failures are recorded explicitly.
-3. **Parse and index** — Each unique JAR is parsed for class names, methods, fields, descriptors, access flags, and Kotlin metadata. Symbols refer to their JAR; classpath membership stays in the manifest.
-4. **Query** — `--classpath` selects the JAR list for that exact project/configuration before symbols are filtered. Without it, queries span all collected classpaths.
-5. **Update safely** — Each sync compares JARs with the previous manifest, deletes obsolete symbols, and publishes the new manifest after the index commit. Format changes trigger an automatic rebuild.
+In JSON mode, `sync` reports `full`, `incremental`, or `up_to_date`. The last value means Gradle ran and the manifest stayed the same. A classpath-only update can report `incremental` with zero JARs processed.
 
 ## Claude Code Integration
-
-classpath-surfer ships as a [Claude Code plugin](https://claude.ai/claude-code) with one `/classpath-surfer` skill covering all four commands:
-
-```text
-/classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath
-/classpath-surfer show com.google.common.collect.ImmutableList --lines 1:200
-/classpath-surfer deps guava
-/classpath-surfer sync
-```
-
-### Install the plugin
 
 ```bash
 # Inside Claude Code
@@ -258,7 +140,16 @@ classpath-surfer ships as a [Claude Code plugin](https://claude.ai/claude-code) 
 /plugin install classpath-surfer
 ```
 
-After dependency edits, the coding agent runs `classpath-surfer sync` once per affected build before the next lookup or handoff, even without a warning. If a branch switch, an unexpected version, or a missing API raises doubts about the index, the agent can sync and retry even without a warning.
+After installing the CLI and plugin, use the `/classpath-surfer` skill in [Claude Code](https://claude.ai/claude-code).
+
+```text
+/classpath-surfer find Gson --classpath :app:runtimeClasspath
+/classpath-surfer show com.google.gson.Gson --lines 1:200
+/classpath-surfer deps gson
+/classpath-surfer sync
+```
+
+After dependency edits, the coding agent runs `classpath-surfer sync` once per affected build before the next lookup or handoff. If a branch switch, an unexpected version, or a missing API raises doubts about the index, the agent can sync and retry even without a warning.
 
 ## Configuration
 
@@ -297,6 +188,24 @@ Patterns are relative to the project root and also apply to external Gradle proj
 
 Queries compare file names, sizes, and modification times with the last sync. Changes to `configurations` or the pattern list also produce a warning. A warning never starts Gradle. Run `sync` after editing the list to establish a new baseline.
 
+## How It Works
+
+```mermaid
+graph TD
+    A["sync\nGradle init script"] --> B[".classpath-surfer/manifest.json"]
+    B --> B1["artifacts: JAR + source JAR"]
+    B --> B2["classpaths: exact project/configuration"]
+    B --> B3["failures: resolution errors"]
+    B1 --> C["cafebabe .class parsing\n+ Kotlin metadata"]
+    C --> D["Tantivy symbol index\nFQN · name · kind · signature · JAR"]
+    B2 --> E["classpath-aware filtering"]
+    D --> E
+    E --> F1["find / deps"]
+    E --> F2["show\nsource JAR or decompiler"]
+```
+
+The exporter disables Gradle's configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
+
 ## Requirements
 
 - **Gradle 7.x, 8.x, and 9.x** JVM projects are supported. The CLI uses the project's `gradlew` when available and falls back to `gradle` on `PATH`.
@@ -319,8 +228,6 @@ Queries compare file names, sizes, and modification times with the last sync. Ch
 | 21 | 8.14 | 4.0.11 |
 | 17 | 9.0.0 | 4.0.11 |
 | 21 | 9.9.4 | 4.2.1 |
-
-For build-from-source requirements, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Contributing
 

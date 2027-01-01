@@ -1,6 +1,6 @@
 # Contributing to classpath-surfer
 
-Thank you for your interest in contributing to classpath-surfer! This guide will help you get started.
+[English](CONTRIBUTING.md) | [한국어](CONTRIBUTING_ko.md)
 
 ## Development Setup
 
@@ -12,17 +12,20 @@ Thank you for your interest in contributing to classpath-surfer! This guide will
 ## Build & Test
 
 ```bash
-cargo build              # Build the project (includes proto compilation)
-cargo clippy             # Lint
-cargo fmt -- --check     # Check formatting
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps  # Doc build verification
+cargo build --release
+cargo clippy -- -D warnings
+cargo fmt -- --check
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
+
+Run `target/release/classpath-surfer --version` to verify the build. To install both `classpath-surfer` and `cpsurf` locally, run `cargo install --locked --path .`.
 
 ### Running Tests
 
 ```bash
 # Unit + pure logic (no JDK required, runs everywhere)
-cargo test --test unit
+cargo test --lib --test unit
+cargo test --doc
 
 # Integration (JDK 21 required)
 cargo test --test integration --test integration_mutation --test cli
@@ -34,33 +37,41 @@ JAVA_21_HOME=/path/to/jdk21 \
 cargo test --locked --test matrix -- --test-threads=1
 ```
 
-All checks must pass before submitting a PR.
+The Gradle tests look for `JAVA_21_HOME`, `JAVA_17_HOME`, or `JAVA_11_HOME`, then the corresponding Temurin installation in mise. Tests can skip when a JDK is missing. Add `-- --nocapture` to see skip messages.
 
-## Architecture Overview
+## Where to make changes
 
-classpath-surfer follows a pipeline architecture:
-
-1. **Gradle init script** (`src/gradle/`) — injected into the target build to resolve each configured project/configuration classpath. It requests source JARs for exact dependency versions with `ArtifactResolutionQuery` and records resolution failures.
-2. **Classpath manifest** (`src/manifest/`) — stores each artifact once, maps exact Gradle classpaths to ordered artifact lists, and records failures. Artifacts are identified by JAR rather than GAV alone; local JAR identity also uses file size and modification time.
-3. **JAR parsing** (`src/parser/`) — scans every unique JAR and parses `.class` files with `cafebabe` to extract classes, methods, fields, descriptors, and access flags. Kotlin `@kotlin.Metadata` is decoded via protobuf (prost) to produce Kotlin-native signatures.
-4. **Tantivy indexing** (`src/index/`) — writes symbols with their FQN, name, kind, signature, and JAR identity. Exact classpath membership remains in the manifest rather than being duplicated into every symbol.
-5. **Source resolution** (`src/source/`) — reads source JARs when available; otherwise, classes are decompiled on demand with CFR or Vineflower according to `config.json`.
-6. **Output rendering** (`src/cli/`, `src/output.rs`) — emits bounded text by default and structured JSON with the global `--json` option. Data goes to stdout; diagnostics and truncation notices go to stderr.
-7. **Freshness warnings** (`src/staleness/`) — compare `configurations`, `sync_hint_paths`, and matching file metadata with the last sync. A warning leaves query output and exit codes intact.
-8. **Error handling** (`src/error.rs`) — provides classified exit codes, machine-readable error codes, and actionable next steps for agents. Unknown or unresolved classpaths and ambiguous `show` matches are errors rather than empty or guessed results.
+| Area | Files |
+|---|---|
+| CLI parsing and output | `src/main.rs`, `src/cli/`, `src/output.rs`, `src/error.rs` |
+| Gradle export and JAR identity | `src/gradle/`, `src/manifest/` |
+| Symbol extraction and source lookup | `src/parser/`, `src/model/`, `src/source/` |
+| Kotlin metadata | `proto/kotlin_metadata.proto`, `build.rs`, `scripts/sync-kotlin-proto.sh` |
+| Search and index compatibility | `src/index/` |
+| Configuration and freshness hints | `src/config.rs`, `src/staleness/` |
+| Claude Code plugin | `.claude-plugin/`, `skills/classpath-surfer/SKILL.md`, `agents/classpath-surfer.md` |
 
 See [docs/indexing.md](docs/indexing.md) for the index layout and update invariants.
 
 ## Adding a New Subcommand
 
 1. Create a new module in `src/cli/` (for example, `src/cli/my_command.rs`).
-2. Add a variant to the `Commands` enum in `src/cli/mod.rs`.
+2. Add a variant to the `Commands` enum in `src/main.rs`.
 3. Define a serializable `XxxOutput` structure and have the handler return `Result<XxxOutput>`.
 4. Add a bounded text renderer in `src/cli/render.rs`.
 5. Add text/JSON dispatch in `main.rs`; the global `--json` option selects structured output.
 6. Document stdout data, stderr diagnostics, stable ordering, empty-result behavior, and exit codes. Update the Claude Code skill and agent when the user workflow changes.
 
 Keep the CLI agent-first: lookup commands must not invoke Gradle implicitly, output must be bounded or explicitly limited, and errors should suggest a concrete next command.
+
+## Exit Code Conventions
+
+| Code | Meaning |
+|------|---------|
+| 0 | Success, including empty `find` and `deps` results |
+| 1 | General failure |
+| 2 | Usage error (invalid arguments) |
+| 3 | Missing resource, incompatible index, or no match for `show` |
 
 ## Index Schema Changes
 
@@ -88,49 +99,5 @@ When changing updates, preserve these invariants:
 
 1. Fork the repository and create a feature branch.
 2. Make your changes.
-3. Ensure all checks pass: `cargo fmt -- --check && cargo clippy -- -D warnings && cargo test --test unit`.
+3. Run the checks above and report the JDKs used and any skipped tests.
 4. Open a pull request against `master`.
-
-## Project Structure
-
-```text
-project root
-├── .claude-plugin/      # Claude Code plugin manifest & marketplace config
-├── agents/              # Consolidated Claude Code agent definition
-├── skills/              # Consolidated Claude Code skill (SKILL.md)
-├── build.rs             # Proto compilation (prost-build)
-├── docs/                # Indexing design and development documentation
-├── proto/               # Kotlin metadata protobuf schema
-├── scripts/             # Helper scripts (proto sync)
-└── src/
-    ├── main.rs          # CLI entrypoint (clap)
-    ├── cli/             # Subcommand handlers + text renderers
-    ├── config.rs        # .classpath-surfer/config.json
-    ├── error.rs         # Classified CLI error types (exit codes, error codes)
-    ├── gradle/          # Init script & Gradle runner
-    ├── index/           # Tantivy schema, reader, writer
-    ├── manifest/        # Artifact, exact-classpath, and failure manifest model
-    ├── model/           # Core types and structured command output
-    ├── output.rs        # Text/JSON output helpers
-    ├── parser/          # JAR / .class / descriptor / Kotlin metadata parsing
-    ├── source/          # Source resolver & decompiler integration
-    └── staleness/       # Configurable file change hints
-```
-
-## Project Root Files
-
-| Path | Description |
-|------|-------------|
-| `build.rs` | Proto compilation via prost-build (runs automatically during `cargo build`) |
-| `proto/` | Kotlin metadata protobuf schema (`kotlin_metadata.proto`) |
-| `scripts/` | Helper scripts (e.g., `sync-kotlin-proto.sh` for upstream proto sync) |
-| `docs/indexing.md` | Manifest layout, indexing flow, and rebuild invariants |
-
-## Exit Code Conventions
-
-| Code | Meaning |
-|------|---------|
-| 0 | Success, including empty `find` and `deps` results |
-| 1 | General failure |
-| 2 | Usage error (invalid arguments) |
-| 3 | Resource unavailable, including a missing or incompatible index or manifest or an unmatched `show` symbol |
