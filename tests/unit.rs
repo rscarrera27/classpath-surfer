@@ -496,5 +496,7 @@ fn default_hints_track_external_builds_and_ignore_generated_files() {
     update_markers(&project, &export).unwrap();
     std::fs::create_dir_all(project.join("app/gradle")).unwrap();
     std::fs::write(project.join("app/gradle/custom.toml"), "").unwrap();
+    assert!(!check_build_files(&project).unwrap());
+    std::fs::write(project.join("app/gradle/libs.versions.toml"), "").unwrap();
     assert!(check_build_files(&project).unwrap());
 }

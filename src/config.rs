@@ -19,7 +19,7 @@ pub const DEFAULT_SYNC_HINT_PATHS: &[&str] = &[
     "**/*.gradle.kts",
     "**/gradle.properties",
     "**/gradle.lockfile",
-    "**/gradle/**/*.toml",
+    "**/gradle/libs.versions.toml",
     "**/gradle/wrapper/gradle-wrapper.properties",
     "**/buildSrc/src/**",
     "**/build-logic/src/**",

@@ -274,7 +274,7 @@ classpath-surfer는 네 커맨드를 모두 다루는 `/classpath-surfer` 스킬
     "**/*.gradle.kts",
     "**/gradle.properties",
     "**/gradle.lockfile",
-    "**/gradle/**/*.toml",
+    "**/gradle/libs.versions.toml",
     "**/gradle/wrapper/gradle-wrapper.properties",
     "**/buildSrc/src/**",
     "**/build-logic/src/**"
@@ -293,7 +293,7 @@ classpath-surfer는 네 커맨드를 모두 다루는 `/classpath-surfer` 스킬
 | `no_decompile` | 기본값 `false`. `true`이면 source JAR가 없을 때 디컴파일 대신 실패 |
 | `gradle_timeout` | Gradle 실행 타임아웃(초). 기본값: 300(5분) |
 
-프로젝트 루트 기준으로 패턴을 작성합니다. 외부 Gradle 프로젝트 루트에도 같은 패턴을 적용합니다. 재귀 탐색 시 `.git`, `.gradle`, `.classpath-surfer`, `build` 디렉터리는 건너뜁니다. 로컬 JAR를 쓰면 `libs/**/*.jar`를, 별도 버전 파일을 쓰면 `versions.txt` 같은 경로를 목록에 추가하세요.
+프로젝트 루트 기준으로 패턴을 작성합니다. 외부 Gradle 프로젝트 루트에도 같은 패턴을 적용합니다. 재귀 탐색 시 `.git`, `.gradle`, `.classpath-surfer`, `build` 디렉터리는 건너뜁니다. 로컬 JAR를 쓰면 `libs/**/*.jar`를, 다른 버전 카탈로그를 쓰면 `gradle/custom.toml` 같은 경로를 목록에 추가하세요.
 
 조회 시 파일 목록, 크기, 수정 시각을 마지막 동기화 시점과 비교합니다. `configurations`나 패턴 목록 자체가 달라져도 경고합니다. 경고로 Gradle이 자동 실행되지는 않습니다. 목록을 바꾼 뒤에는 `sync`로 새 비교 기준을 저장하세요.
 

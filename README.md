@@ -274,7 +274,7 @@ After dependency edits, the coding agent runs `classpath-surfer sync` once per a
     "**/*.gradle.kts",
     "**/gradle.properties",
     "**/gradle.lockfile",
-    "**/gradle/**/*.toml",
+    "**/gradle/libs.versions.toml",
     "**/gradle/wrapper/gradle-wrapper.properties",
     "**/buildSrc/src/**",
     "**/build-logic/src/**"
@@ -293,7 +293,7 @@ After dependency edits, the coding agent runs `classpath-surfer sync` once per a
 | `no_decompile` | Default `false`. When `true`, fail instead of decompiling if no source JAR is available |
 | `gradle_timeout` | Gradle execution timeout in seconds. Default: 300 (5 minutes) |
 
-Patterns are relative to the project root and also apply to external Gradle project roots. Recursive scans skip `.git`, `.gradle`, `.classpath-surfer`, and `build` directories. For local JARs, add `libs/**/*.jar` to the list. For a custom version file, add its path, for example `versions.txt`.
+Patterns are relative to the project root and also apply to external Gradle project roots. Recursive scans skip `.git`, `.gradle`, `.classpath-surfer`, and `build` directories. For local JARs, add `libs/**/*.jar` to the list. For other version catalogs, add their paths, for example `gradle/custom.toml`.
 
 Queries compare file names, sizes, and modification times with the last sync. Changes to `configurations` or the pattern list also produce a warning. A warning never starts Gradle. Run `sync` after editing the list to establish a new baseline.
 
