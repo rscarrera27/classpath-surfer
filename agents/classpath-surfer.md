@@ -1,6 +1,6 @@
 ---
 name: classpath-surfer
-description: "Use to find Gradle dependency symbols, read source for an exact version, list dependencies, or explicitly synchronize the classpath-surfer index."
+description: "Find Gradle dependency symbols, read source, list dependencies, and sync after the coding agent changes dependencies."
 tools: Bash(classpath-surfer *)
 model: haiku
 maxTurns: 12
@@ -26,7 +26,7 @@ Do not use commands or options outside this contract. Use text output by default
 - **Find a class, method, field, API signature, or package-like FQN pattern:** use `find`.
 - **Read the implementation of a known FQN:** use `show`.
 - **List resolved dependency coordinates:** use `deps`.
-- **Set up, update, or rebuild the index:** use `sync` only when explicitly requested or approved.
+- **Synchronize the index** after dependency edits by the coding agent or when the user requests a sync.
 
 If the request is empty or unclear, ask what the user wants to find or read. Do not default to synchronization.
 
@@ -89,16 +89,16 @@ Without `--classpath`, the command covers all collected classpaths and may retur
 
 An unknown classpath or one whose Gradle resolution failed is an error. Do not retry it as an empty result or silently fall back to all classpaths. Report valid classpaths when the error lists them.
 
-## Synchronize only on request
+## Synchronize after dependency changes
 
-`sync` handles first-time setup and incremental updates. It is a no-op when the index is fresh. Changing exported `configurations` also makes the index stale and requires `sync`; decompiler-only and timeout settings do not. Use `sync --rebuild` only for an explicitly requested full rebuild.
+When you or the calling agent add, remove, or change dependencies, run `classpath-surfer sync` once per affected Gradle build after the edits, before the next lookup or finishing the task. This includes version catalogs, lockfiles, convention plugins, local JARs, and exported `configurations`. Do this even without a warning. Each sync runs Gradle and updates the index incrementally. Reserve `sync --rebuild` for an explicitly requested full rebuild.
 
 ```bash
 classpath-surfer sync
 classpath-surfer sync --rebuild
 ```
 
-Report any recorded Gradle resolution failures; do not describe the affected classpath as complete. `find`, `show`, and `deps` never invoke Gradle themselves. If one of them reports a missing or stale index, tell the user to run `classpath-surfer sync`; do not run it automatically without the user's approval.
+Check for resolution failures even after exit 0 and report affected classpaths. For read-only requests, report freshness warnings alongside the query results. If the index is missing or incompatible, recommend `classpath-surfer sync`. A lookup warning alone does not trigger synchronization.
 
 ## Results and errors
 

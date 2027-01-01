@@ -89,7 +89,7 @@ enum Commands {
         limit: usize,
     },
 
-    /// Resolve classpaths and update the index; also performs first-time setup.
+    /// Always run Gradle to resolve classpaths and update the index incrementally.
     Sync {
         /// Discard and rebuild every symbol document.
         #[arg(long)]

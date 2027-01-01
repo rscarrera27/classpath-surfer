@@ -26,7 +26,7 @@ Gradle Java/Kotlin 프로젝트에서 작업하는 코딩 에이전트는 `~/.gr
 
 **classpath-surfer**는 해석된 classpath의 JAR에서 [Tantivy](https://github.com/quickwit-oss/tantivy) 기반 로컬 인덱스를 만듭니다. Gradle 프로젝트와 configuration의 각 조합을 정확히 기록하므로, 에이전트가 특정 프로젝트에서 실제로 사용하는 버전을 검색하고 읽을 수 있습니다.
 
-**0.10.0**은 코딩 에이전트와 자동화만을 위해 설계되었습니다. 네 개의 커맨드, 기본 텍스트 출력, `--json`을 통한 구조화 JSON 출력을 제공합니다.
+`classpath-surfer`는 코딩 에이전트와 자동화만을 위해 설계되었습니다. 네 개의 커맨드, 기본 텍스트 출력, `--json`을 통한 구조화 JSON 출력을 제공합니다.
 
 ## 주요 기능
 
@@ -34,7 +34,7 @@ Gradle Java/Kotlin 프로젝트에서 작업하는 코딩 에이전트는 `~/.gr
 |---|------|------|
 | :mag: | **심볼 검색** | 이름, FQN, glob으로 심볼을 찾고 종류, 의존성, 접근 수준, 정확한 classpath로 필터링 |
 | :dart: | **classpath에 맞는 정확한 버전** | 빌드 전체의 `compile`/`runtime` 레이블 대신 `:app:runtimeClasspath` 같은 Gradle 프로젝트 경로와 configuration 조합 선택 |
-| :zap: | **안전한 동기화** | `sync` 하나로 최초 설정, 증분 업데이트, 최신 상태 no-op 확인, 명시적 전체 리빌드 수행 |
+| :zap: | **증분 동기화** | `sync` 실행마다 Gradle로 classpath를 해석하고 새로 추가되거나 변경된 JAR만 인덱싱 |
 | :globe_with_meridians: | **코틀린 시그니처** | `@kotlin.Metadata` protobuf 디코딩으로 `suspend fun`, `data class` 같은 코틀린 네이티브 시그니처 제공 |
 | :package: | **JVM 언어 범용** | Java, Kotlin, Scala, Groovy, Clojure 등 JVM 언어로 작성된 의존성의 심볼 조회 |
 | :page_facing_up: | **제한된 소스 조회** | source JAR를 우선 사용하고 없으면 CFR/Vineflower로 디컴파일하며, 클래스와 멤버 출력을 기본적으로 제한 |
@@ -64,27 +64,17 @@ cd your-gradle-project
 classpath-surfer sync
 ```
 
-`sync`는 최초 설정을 처리하고, 필요하면 Gradle init script와 기본 설정을 작성한 뒤 classpath를 해석하여 심볼 인덱스를 업데이트합니다. 모든 입력이 최신 상태면 no-op으로 동작하며 Gradle을 실행하지 않습니다.
+`sync`는 추적하는 파일에 변화가 없어도 매번 Gradle을 실행합니다. 최초 설정을 처리하고 classpath 구성을 갱신하며, 사라진 심볼을 삭제하고 새로 추가되거나 변경된 JAR만 인덱싱합니다. JSON의 `up_to_date`는 Gradle 실행 결과 매니페스트가 그대로였다는 뜻입니다.
 
-Gradle로 classpath를 해석하는 커맨드는 `sync`뿐입니다. `find`, `show`, `deps`는 Gradle을 자동 실행하지 않습니다. 인덱스가 없거나 오래되었으면 `classpath-surfer sync`를 실행하라는 오류를 반환합니다.
+`find`, `show`, `deps`는 Gradle을 실행하지 않고 마지막으로 동기화한 인덱스를 조회합니다. 추적하는 입력이 바뀌었거나 최신 여부를 확인할 수 없으면 stderr에 경고를 출력하고 조회를 계속합니다. 경고는 출력 데이터나 종료 코드에 영향을 주지 않습니다. 모든 변경을 감지할 수는 없으므로 의존성을 바꾼 뒤에는 경고가 없어도 `classpath-surfer sync`를 실행하세요. 인덱스나 매니페스트가 없거나 호환되지 않으면 조회할 수 없습니다.
 
 클래스패스를 추출할 때만 Gradle 설정 캐시와 프로젝트 격리(Isolated Projects)를 끕니다. 일반 빌드에는 기존 설정을 그대로 적용합니다. init script는 `.classpath-surfer/`에 저장되며 추출할 때만 불러옵니다.
 
 Gradle 해석 실패는 `sync`가 기록하고 보고하며, 빈 classpath로 조용히 처리하지 않습니다. 해석에 실패한 classpath를 선택하면 오류가 발생합니다.
 
-### 0.10.0으로 업그레이드
+### 0.12.0으로 업그레이드
 
-0.10.0에서는 CLI와 인덱스 포맷이 변경됩니다. 업그레이드한 뒤 각 프로젝트 루트에서 인덱스를 한 번 다시 빌드하세요:
-
-```bash
-classpath-surfer sync --rebuild
-```
-
-의존성 입력이 그대로인 것 같아도 명시적으로 전체 리빌드가 필요하면 `sync --rebuild`를 사용하면 됩니다.
-
-### 0.11.0으로 업그레이드
-
-0.11.0은 수집 설정 변경을 추적하며, 수집 동작 변경에 따라 `INDEX_VERSION`을 3으로 올렸습니다. `classpath-surfer sync`를 한 번 실행하면 `--rebuild` 없이도 자동으로 전체 리빌드합니다. 이후 `configurations`, Gradle properties, wrapper 버전 등 추적 대상 입력이 바뀌면 필요한 재수집이 실행됩니다.
+0.12.0은 0.11.0의 인덱스(포맷 3)를 그대로 읽습니다. `classpath-surfer sync`를 실행하면 인덱스를 갱신하고, 이전 포맷이면 자동으로 다시 빌드합니다. 전체 리빌드를 강제할 때만 `sync --rebuild`를 사용하세요.
 
 ## CLI
 
@@ -102,7 +92,7 @@ Global:                        [--project-dir] [--json]
 | `find` | 이름, FQN, glob으로 심볼 검색. `NAME`이 없으면 필터를 통과하는 심볼 나열 |
 | `show` | 정규화된 심볼 하나의 소스 코드 출력 |
 | `deps` | 의존성을 한 줄에 GAV 하나씩 나열. `NAME`은 부분 문자열 또는 glob으로 매칭 |
-| `sync` | classpath를 해석하고 인덱스를 업데이트하며, 최신 상태면 아무 작업도 하지 않음 |
+| `sync` | 매번 Gradle로 classpath를 해석하고 인덱스를 증분 갱신 |
 
 `--project-dir <PATH>`는 Gradle 프로젝트 디렉터리를 선택하고, `--json`은 구조화 JSON 출력을 선택합니다. 전역 옵션은 이 두 개뿐이며 모든 커맨드의 기본 출력은 텍스트입니다.
 
@@ -225,7 +215,7 @@ stdout에는 데이터만 출력합니다. 진단 메시지, 일치 건수 요�
 | 0 | 성공. `find`와 `deps`는 결과가 없어도 0 반환 |
 | 1 | 일반 실패 |
 | 2 | 잘못된 인자 같은 사용법 오류 |
-| 3 | 리소스 없음. 인덱스가 없거나 오래된 경우와 `show` 심볼이 없는 경우 포함 |
+| 3 | 리소스 없음. 인덱스나 매니페스트가 없거나 호환되지 않는 경우와 `show` 심볼이 없는 경우 포함 |
 
 ## 동작 원리
 
@@ -268,7 +258,7 @@ classpath-surfer는 네 커맨드를 모두 다루는 `/classpath-surfer` 스킬
 /plugin install classpath-surfer
 ```
 
-스킬은 Claude Code가 정확한 classpath를 선택하고, 출력 크기를 제한하고, 버전 모호성을 해소하며, 동기화를 요청하지 않은 작업에서 Gradle을 실행하지 않도록 안내합니다.
+코딩 에이전트가 의존성을 추가·삭제하거나 버전을 변경하면 다음 조회 또는 작업 완료 전에 해당 빌드별로 `classpath-surfer sync`를 한 번 실행합니다. 단순 조회 중에 변경 경고가 뜨면 Gradle을 자동으로 실행하지 않고 경고를 전달합니다.
 
 ## 설정
 

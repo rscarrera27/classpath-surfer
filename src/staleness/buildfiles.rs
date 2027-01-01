@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// Build files tracked directly in every participating Gradle project.
 pub const BUILD_FILES: &[&str] = &[
@@ -27,8 +27,11 @@ pub fn check_build_files(project_dir: &Path) -> Result<bool> {
         return Ok(true);
     }
 
-    let saved_mtimes: HashMap<String, u64> =
-        serde_json::from_str(&std::fs::read_to_string(mtimes_path)?)?;
+    let saved_mtimes: HashMap<String, u64> = serde_json::from_str(
+        &std::fs::read_to_string(&mtimes_path)
+            .with_context(|| format!("reading {}", mtimes_path.display()))?,
+    )
+    .with_context(|| format!("parsing {}", mtimes_path.display()))?;
     for (key, saved_mtime) in &saved_mtimes {
         let path = project_dir.join(key);
         if file_mtime(&path) != Some(*saved_mtime) {
@@ -38,7 +41,11 @@ pub fn check_build_files(project_dir: &Path) -> Result<bool> {
 
     let dirs_path = surfer_dir.join("build-input-dirs.json");
     let dirs: Vec<PathBuf> = if dirs_path.exists() {
-        serde_json::from_str(&std::fs::read_to_string(dirs_path)?)?
+        serde_json::from_str(
+            &std::fs::read_to_string(&dirs_path)
+                .with_context(|| format!("reading {}", dirs_path.display()))?,
+        )
+        .with_context(|| format!("parsing {}", dirs_path.display()))?
     } else {
         vec![project_dir.to_path_buf()]
     };

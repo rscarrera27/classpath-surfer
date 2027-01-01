@@ -393,3 +393,16 @@ fn manifest_rejects_old_module_layout() {
     std::fs::write(surfer.join("manifest.json"), r#"{"modules":[]}"#).unwrap();
     assert!(ClasspathManifest::load(temp.path()).is_err());
 }
+
+#[test]
+fn missing_decompiler_suggests_config_and_backend_environment_variable() {
+    use classpath_surfer::source::decompiler::{Decompiler, decompile};
+    let temp = tempfile::tempdir().unwrap();
+    for backend in [Decompiler::Cfr, Decompiler::Vineflower] {
+        let error = decompile(&[], backend, Some(&temp.path().join("missing.jar"))).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("decompiler_jar"));
+        assert!(message.contains(backend.env_var()));
+        assert!(!message.contains("--decompiler-jar"));
+    }
+}

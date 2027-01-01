@@ -48,7 +48,7 @@ pub fn resolve_source(
     if no_decompile {
         return Err(CliError::resource_not_found(
             "NO_SOURCE",
-            format!("No source JAR available for '{fqn}' and decompilation is disabled"),
+            format!("No matching source found for '{fqn}'. To enable decompilation, set `no_decompile` to false in .classpath-surfer/config.json."),
         )
         .into());
     }

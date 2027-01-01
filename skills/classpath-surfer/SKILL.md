@@ -1,10 +1,10 @@
 ---
 name: classpath-surfer
-description: Find Java/Kotlin dependency symbols, read bounded source, list resolved GAVs, or synchronize the classpath-surfer index for a Gradle project. Use for external API discovery, exact dependency-version lookup, implementation reading, and explicit index updates.
+description: Find Java/Kotlin dependency symbols, read source, list resolved GAVs, or sync the Gradle index. Use after adding, removing, or updating Gradle dependencies, including version catalog and lockfile edits.
 allowed-tools: Agent(classpath-surfer)
 argument-hint: "[find|show|deps|sync] [arguments]"
 ---
 
-Dispatch the **classpath-surfer** agent with the request "$ARGUMENTS".
+After changing Gradle dependencies or exported configurations, dispatch the **classpath-surfer** agent with `sync` for each affected build before the next lookup or finishing the task. Batch related edits and sync once even without a warning. Report any resolution failures.
 
-The agent handles all four operations: `find`, `show`, `deps`, and `sync`. If the request is empty or the intended operation is unclear, ask a concise clarifying question. Never default to `sync`, because it can invoke Gradle.
+For other requests, dispatch the **classpath-surfer** agent with "$ARGUMENTS". Ask for clarification if the operation is unclear. For read-only lookups, return query results with any freshness warning. Do not trigger Gradle solely because of a warning.

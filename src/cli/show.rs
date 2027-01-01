@@ -99,10 +99,10 @@ pub fn run(project_dir: &Path, options: &ShowOptions<'_>) -> Result<ShowOutput> 
         CliError::general(
             "MANIFEST_INDEX_MISMATCH",
             format!(
-                "Indexed JAR '{}' is absent from manifest.json",
+                "Indexed JAR '{}' is absent from manifest.json. Run `classpath-surfer sync --rebuild`.",
                 selected.jar
             ),
-        )
+        ).with_suggested_command("classpath-surfer sync --rebuild")
     })?;
     let (class_fqn, member) = match selected.symbol_kind {
         SymbolKind::Class => (options.fqn.to_string(), None),

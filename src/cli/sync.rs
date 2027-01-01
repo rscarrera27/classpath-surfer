@@ -40,20 +40,6 @@ pub fn run_with_java_home(
         || previous.is_none()
         || !writer::is_index_schema_current(&index_dir);
 
-    if !full_rebuild
-        && previous
-            .as_ref()
-            .is_some_and(|manifest| manifest.failures.is_empty())
-        && !staleness::dependencies_changed(project_dir)?
-    {
-        return Ok(SyncOutput {
-            mode: "up_to_date".to_string(),
-            artifacts_processed: 0,
-            symbols_indexed: 0,
-            failures: Vec::new(),
-        });
-    }
-
     eprintln!("Resolving classpaths with Gradle...");
     let export_dir = tempfile::tempdir_in(surfer_dir.canonicalize()?)?;
     runner::run_export_task(
@@ -141,7 +127,7 @@ pub fn run_with_java_home(
 
     let mode = if full_rebuild {
         "full"
-    } else if processed > 0 || !manifest_diff.removed.is_empty() {
+    } else if previous.as_ref() != Some(&current) {
         "incremental"
     } else {
         "up_to_date"
@@ -158,8 +144,7 @@ pub fn run_with_java_home(
 pub fn install(project_dir: &Path) -> Result<()> {
     let surfer_dir = project_dir.join(".classpath-surfer");
     std::fs::create_dir_all(&surfer_dir)?;
-    // 0.10.0 keeps exactly one normalized manifest. Remove both pre-0.10 files
-    // even when the new index is already fresh and Gradle can be skipped.
+    // Remove legacy manifests from before 0.10.0.
     for legacy in ["classpath-manifest.json", "indexed-manifest.json"] {
         let path = surfer_dir.join(legacy);
         if path.exists() {

@@ -51,7 +51,7 @@ pub fn run_export_task(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("spawning {gradle_cmd}"))?;
+        .with_context(|| format!("Cannot start {gradle_cmd}. Check that the project wrapper is executable or Gradle is available on PATH"))?;
 
     // Ctrl-C flag — the handler sets this so the main loop can react
     let interrupted = Arc::new(AtomicBool::new(false));

@@ -26,7 +26,7 @@ Coding agents working on Gradle Java/Kotlin projects often crawl `~/.gradle/cach
 
 **classpath-surfer** builds a local [Tantivy](https://github.com/quickwit-oss/tantivy) index from the JARs in your resolved classpaths. It records each exact Gradle project/configuration pair, so an agent can search and read the version that a particular project actually uses.
 
-Version **0.10.0** is designed for coding agents and automation only. It has four commands, compact text output by default, and structured JSON with `--json`.
+`classpath-surfer` is designed for coding agents and automation only. It has four commands, compact text output by default, and structured JSON with `--json`.
 
 ## Features
 
@@ -34,7 +34,7 @@ Version **0.10.0** is designed for coding agents and automation only. It has fou
 |---|---------|-------------|
 | :mag: | **Symbol search** | Find symbols by name, FQN, or glob; filter by kind, dependency, access level, and exact classpath |
 | :dart: | **Classpath-accurate versions** | Select a Gradle project path and configuration such as `:app:runtimeClasspath`, rather than a build-wide `compile` or `runtime` label |
-| :zap: | **Safe synchronization** | First-time setup, incremental updates, fresh no-op checks, and explicit full rebuilds through one `sync` command |
+| :zap: | **Incremental synchronization** | Each `sync` resolves Gradle classpaths and reindexes only new or changed JARs |
 | :globe_with_meridians: | **Kotlin signatures** | Decode `@kotlin.Metadata` protobuf to display native Kotlin signatures such as `suspend fun` and `data class` |
 | :package: | **JVM-language agnostic** | Read symbols from dependencies written in Java, Kotlin, Scala, Groovy, Clojure, and other JVM languages |
 | :page_facing_up: | **Bounded source lookup** | Read source JARs when available, otherwise decompile with CFR or Vineflower; class and member output is bounded by default |
@@ -64,27 +64,17 @@ cd your-gradle-project
 classpath-surfer sync
 ```
 
-`sync` handles first-time setup, writes the Gradle init script and default configuration when needed, resolves classpaths, and updates the symbol index. If everything is fresh, it is a no-op and does not run Gradle.
+Each `sync` runs Gradle, even if no tracked files have changed. It handles first-time setup, updates classpath membership, removes obsolete symbols, and indexes only new or changed JARs. The JSON mode `up_to_date` means Gradle ran and the resolved manifest was unchanged.
 
-Only `sync` resolves classpaths with Gradle. `find`, `show`, and `deps` never start Gradle automatically. If the index is missing or stale, they fail with a message telling you to run `classpath-surfer sync`.
+`find`, `show`, and `deps` read the last synced index without starting Gradle. If tracked inputs change or the freshness check fails, a warning goes to stderr and the query continues with its usual output and exit status. Detection is best effort. Run `classpath-surfer sync` after dependency changes even if there is no warning. A missing or incompatible index or manifest still blocks lookup.
 
 The exporter disables Gradle's configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
 
 Gradle resolution failures are recorded and reported by `sync`; they are not silently treated as empty classpaths. Selecting a classpath that failed to resolve is an error.
 
-### Upgrade to 0.10.0
+### Upgrade to 0.12.0
 
-0.10.0 changes the CLI and index format. After upgrading, rebuild the index once in each project root:
-
-```bash
-classpath-surfer sync --rebuild
-```
-
-Use `sync --rebuild` whenever you explicitly need a full rebuild, even if the dependency inputs appear unchanged.
-
-### Upgrade to 0.11.0
-
-0.11.0 tracks export configuration changes and advances `INDEX_VERSION` to 3 because collection behavior changed. Run `classpath-surfer sync` once; the full rebuild happens automatically without `--rebuild`. Later changes to `configurations`, Gradle properties, wrapper versions, or other tracked inputs trigger re-export as needed.
+0.12.0 reads 0.11.0 indexes directly (format 3). Run `classpath-surfer sync` to refresh the index. Older formats rebuild automatically. Reserve `sync --rebuild` for an explicit full rebuild.
 
 ## CLI
 
@@ -102,7 +92,7 @@ Global:                        [--project-dir] [--json]
 | `find` | Find symbols by name, FQN, or glob. With no `NAME`, list symbols allowed by the filters |
 | `show` | Print source for one fully qualified symbol |
 | `deps` | List dependencies, one GAV per line. `NAME` matches a substring or glob |
-| `sync` | Resolve classpaths and update the index; do nothing when fresh |
+| `sync` | Always resolve classpaths with Gradle and update the index incrementally |
 
 `--project-dir <PATH>` selects the Gradle project directory. `--json` selects structured JSON output. These are the only global options; text is the default everywhere.
 
@@ -225,7 +215,7 @@ Only data goes to stdout. Diagnostics, match-count summaries, and truncation not
 | 0 | Success. `find` and `deps` also return 0 when they have no results |
 | 1 | General failure |
 | 2 | Usage error, such as invalid arguments |
-| 3 | Not found, including a missing or stale index or a `show` symbol with no match |
+| 3 | Resource unavailable, including a missing or incompatible index or manifest or an unmatched `show` symbol |
 
 ## How It Works
 
@@ -268,7 +258,7 @@ classpath-surfer ships as a [Claude Code plugin](https://claude.ai/claude-code) 
 /plugin install classpath-surfer
 ```
 
-The skill helps Claude Code select exact classpaths, keep output bounded, disambiguate versions, and avoid running Gradle unless synchronization was requested.
+After adding, removing, or changing dependencies, the coding agent should run `classpath-surfer sync` once per affected build before the next lookup or handoff. A read-only lookup can report a stale index without starting Gradle.
 
 ## Configuration
 

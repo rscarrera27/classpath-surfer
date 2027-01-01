@@ -19,7 +19,7 @@ pub mod show;
 /// Resolve classpaths and synchronize the index.
 pub mod sync;
 
-/// Require a present, compatible, and fresh index without starting Gradle.
+/// Require a present index with a compatible format version without starting Gradle.
 pub fn require_index(project_dir: &Path) -> Result<()> {
     let index_dir = project_dir.join(".classpath-surfer/index");
     if !index_dir.join("meta.json").exists() {
@@ -35,13 +35,10 @@ pub fn require_index(project_dir: &Path) -> Result<()> {
             ),
         ));
     }
-    if staleness::dependencies_changed(project_dir)? {
-        return Err(sync_required("INDEX_STALE", "The index is stale."));
-    }
     Ok(())
 }
 
-/// Load a fresh normalized manifest without starting Gradle.
+/// Load the saved manifest and report possible staleness without starting Gradle.
 pub fn require_manifest(project_dir: &Path) -> Result<ClasspathManifest> {
     require_index(project_dir)?;
     let path = project_dir
@@ -53,7 +50,22 @@ pub fn require_manifest(project_dir: &Path) -> Result<ClasspathManifest> {
             "No classpath manifest found.",
         ));
     }
-    ClasspathManifest::load(project_dir)
+    let manifest = ClasspathManifest::load(project_dir).map_err(|error| {
+        sync_required(
+            "INVALID_MANIFEST",
+            format!("Cannot load {}: {error:#}.", path.display()),
+        )
+    })?;
+    match staleness::dependencies_changed(project_dir, &manifest) {
+        Ok(false) => {}
+        Ok(true) => eprintln!(
+            "warning: The index may be stale. Using the last synced index. Run `classpath-surfer sync` to refresh it."
+        ),
+        Err(error) => eprintln!(
+            "warning: Cannot check index freshness: {error:#}. Using the last synced index. Run `classpath-surfer sync` to refresh it."
+        ),
+    }
+    Ok(manifest)
 }
 
 /// Resolve exact JAR filters through manifest classpath membership.

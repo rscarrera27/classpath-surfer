@@ -58,10 +58,11 @@ pub fn decompile(
     let jar_path = decompiler_jar
         .map(|p| p.to_path_buf())
         .or_else(|| find_decompiler_jar(decompiler))
+        .filter(|path| path.is_file())
         .ok_or_else(|| {
             CliError::resource_not_found(
                 "DECOMPILER_NOT_FOUND",
-                format!("Decompiler JAR not found. Set --decompiler-jar or install {decompiler}."),
+                format!("Cannot find the {decompiler} JAR. Set `decompiler_jar` in .classpath-surfer/config.json to a valid JAR path, or omit it and set {}.", decompiler.env_var()),
             )
         })?;
 

@@ -135,6 +135,21 @@ fn deps_text_is_one_gav_per_line_and_supports_substrings() {
 }
 
 #[test]
+fn zero_limit_reports_truncation_when_results_exist() {
+    let project = require_indexed_project!();
+    for args in [["find", "Gson"], ["deps", "gson"]] {
+        let output = common::cli_cmd(&project.project_dir)
+            .args(args)
+            .args(["--limit", "0"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("showing 0"));
+    }
+}
+
+#[test]
 fn removed_commands_and_options_are_rejected() {
     let project = require_indexed_project!();
     for args in [
@@ -213,21 +228,101 @@ fn invalid_line_ranges_are_usage_errors() {
 }
 
 #[test]
-fn sync_is_json_and_noop_when_fresh() {
-    let project = require_indexed_project!();
-    let output = common::cli_cmd(&project.project_dir)
-        .args(["sync", "--json"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["mode"], "up_to_date");
-    assert_eq!(json["artifacts_processed"], 0);
-    assert!(json["failures"].as_array().unwrap().is_empty());
+fn sync_resolves_untracked_inputs_and_queries_warn_on_stale_snapshots() {
+    let java = common::require_jdk!("21");
+    let (_temp, project) = common::fresh_project("8.14");
+    std::fs::write(project.join("settings.gradle"), "include ':app'").unwrap();
+    std::fs::write(
+        project.join("app/build.gradle"),
+        r#"
+        plugins { id 'java' }
+        dependencies {
+            if (System.getenv('SURFER_TEST_GSON') == 'yes') {
+                implementation 'com.google.code.gson:gson:2.11.0'
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    let sync = |flag: &str| {
+        let output = common::cli_cmd(&project)
+            .env("JAVA_HOME", &java)
+            .env("SURFER_TEST_GSON", flag)
+            .args(["sync", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Resolving classpaths with Gradle")
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(json["failures"].as_array().unwrap().is_empty());
+        json
+    };
+    assert_eq!(sync("no")["mode"], "full");
+    assert_eq!(sync("yes")["mode"], "incremental");
+    let unchanged = sync("yes");
+    assert_eq!(unchanged["mode"], "up_to_date");
+    assert_eq!(unchanged["artifacts_processed"], 0);
+
+    std::fs::write(project.join("gradle.properties"), "# changed").unwrap();
+    for args in [
+        ["find", "Gson"],
+        ["show", "com.google.gson.Gson"],
+        ["deps", "gson"],
+    ] {
+        for json in [true, false] {
+            let mut cmd = common::cli_cmd(&project);
+            cmd.args(args);
+            if json {
+                cmd.arg("--json");
+            }
+            let output = cmd.output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{args:?}: {stderr}");
+            assert!(stderr.contains("warning:") && stderr.contains("classpath-surfer sync"));
+            assert!(!stderr.contains("Resolving classpaths"));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("gson"));
+            if json {
+                serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+            }
+        }
+    }
+    assert_eq!(sync("yes")["mode"], "up_to_date");
+    let deps = || {
+        common::cli_cmd(&project)
+            .args(["deps", "--json"])
+            .output()
+            .unwrap()
+    };
+    assert!(deps().stderr.is_empty());
+    let mut config = classpath_surfer::config::Config::load(&project).unwrap();
+    config.configurations = vec!["compileClasspath".into()];
+    config.save(&project).unwrap();
+    let membership = sync("yes");
+    assert_eq!(membership["mode"], "incremental");
+    assert_eq!(membership["artifacts_processed"], 0);
+    let dir = project.join(".classpath-surfer");
+    std::fs::write(dir.join("build-file-mtimes.json"), "{").unwrap();
+    let output = deps();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Cannot check index freshness"));
+    let manifest = dir.join("manifest.json");
+    std::fs::write(&manifest, r#"{"artifacts":[],"classpaths":{":bad":[1]}}"#).unwrap();
+    for code in ["INVALID_MANIFEST", "INDEX_NOT_FOUND"] {
+        if code == "INDEX_NOT_FOUND" {
+            std::fs::remove_file(&manifest).unwrap();
+        }
+        let output = deps();
+        assert_eq!(output.status.code(), Some(3));
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["error_code"], code);
+        assert_eq!(error["suggested_command"], "classpath-surfer sync");
+    }
 }
 
 #[cfg(unix)]

@@ -101,7 +101,13 @@ impl ClasspathManifest {
     pub fn load(project_dir: &Path) -> anyhow::Result<Self> {
         let path = project_dir.join(".classpath-surfer").join(MANIFEST_FILE);
         let json = std::fs::read_to_string(&path)?;
-        Ok(serde_json::from_str(&json)?)
+        let manifest: Self = serde_json::from_str(&json)?;
+        for (name, indices) in &manifest.classpaths {
+            if let Some(index) = indices.iter().find(|&&i| i >= manifest.artifacts.len()) {
+                anyhow::bail!("Classpath '{name}' references missing artifact {index}");
+            }
+        }
+        Ok(manifest)
     }
 
     /// Return every known classpath, including failed resolutions, in stable order.

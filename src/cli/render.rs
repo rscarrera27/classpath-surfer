@@ -6,7 +6,7 @@ use crate::model::{DepsOutput, SearchOutput, ShowOutput, SyncOutput, format_lang
 
 /// Render `find` as `FQN\tGAV\tKIND\tSIGNATURE` records.
 pub fn find(output: &SearchOutput) -> io::Result<()> {
-    if output.results.is_empty() {
+    if output.total_matches == 0 {
         eprintln!(
             "No symbols found{}.",
             output
@@ -38,7 +38,7 @@ pub fn find(output: &SearchOutput) -> io::Result<()> {
 
 /// Render `deps` as exactly one GAV per line.
 pub fn deps(output: &DepsOutput) -> io::Result<()> {
-    if output.dependencies.is_empty() {
+    if output.total_count == 0 {
         eprintln!("No dependencies found.");
         return Ok(());
     }
@@ -66,7 +66,7 @@ pub fn show(output: &ShowOutput) -> io::Result<()> {
             output.primary.source.source_path().unwrap_or("unknown")
         );
     } else {
-        eprintln!("// Decompiled ({language}, no source JAR available)");
+        eprintln!("// Decompiled ({language}, matching source unavailable)");
     }
     eprintln!("// GAV: {}", output.gav);
 
@@ -94,7 +94,11 @@ pub fn show(output: &ShowOutput) -> io::Result<()> {
 
 /// Report sync diagnostics without contaminating stdout in text mode.
 pub fn sync(output: &SyncOutput) -> io::Result<()> {
-    if output.mode == "up_to_date" && output.artifacts_processed == 0 {
+    if !output.failures.is_empty() {
+        eprintln!(
+            "Some classpaths failed to resolve. Fix the reported problems and run `classpath-surfer sync` again."
+        );
+    } else if output.mode == "up_to_date" {
         eprintln!("Index is up to date.");
     } else {
         eprintln!(
