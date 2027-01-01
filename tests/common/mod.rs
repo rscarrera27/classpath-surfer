@@ -28,7 +28,7 @@ pub static INDEXED_JDK21: LazyLock<Option<IndexedProject>> = LazyLock::new(|| {
     let temp = tempfile::tempdir().ok()?;
     let project_dir = copy_fixture_project(temp.path());
     set_gradle_version(&project_dir, "8.14");
-    cli::init::run(&project_dir).ok()?;
+    cli::init::install(&project_dir).unwrap();
     refresh_with_java_home(&project_dir, &java_home);
     Some(IndexedProject {
         _temp: temp,
@@ -111,7 +111,13 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) {
         let entry = entry.unwrap();
         let dest_path = dst.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {
-            copy_dir_recursive(&entry.path(), &dest_path);
+            // Never seed a test with a developer's cached index or build outputs.
+            if !matches!(
+                entry.file_name().to_str(),
+                Some(".gradle" | ".classpath-surfer" | "build")
+            ) {
+                copy_dir_recursive(&entry.path(), &dest_path);
+            }
         } else {
             std::fs::copy(entry.path(), &dest_path).unwrap();
         }
@@ -196,6 +202,6 @@ pub fn fresh_project(gradle_version: &str) -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let project_dir = copy_fixture_project(temp.path());
     set_gradle_version(&project_dir, gradle_version);
-    cli::init::run(&project_dir).unwrap();
+    cli::init::install(&project_dir).unwrap();
     (temp, project_dir)
 }

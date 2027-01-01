@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use tantivy::collector::{Count, TopDocs};
+use tantivy::collector::{Count, DocSetCollector, TopDocs};
 use tantivy::query::{AllQuery, BooleanQuery, Occur, QueryParser, RegexQuery, TermQuery};
 use tantivy::schema::*;
 use tantivy::{Index, ReloadPolicy};
@@ -127,28 +127,45 @@ impl IndexReader {
             }
         }
 
+        // The stored STRING contains comma-separated classpaths. Match whole
+        // entries before counting and paging, including in ranked searches.
+        if let Some(cp) = sq.classpath {
+            let field = schema.get_field("classpaths")?;
+            let pattern = format!("([^,]+,)*{}(,[^,]+)*", regex_escape_term(cp));
+            clauses.push((
+                Occur::Must,
+                Box::new(RegexQuery::from_pattern(&pattern, field)?),
+            ));
+        }
+
         let combined = BooleanQuery::new(clauses);
+        let max_docs = searcher.num_docs() as usize;
+        if sq.limit == 0 || sq.offset >= max_docs {
+            return Ok((vec![], searcher.search(&combined, &Count)?, matched_gavs));
+        }
 
-        let (mut results, total_count) = if is_listing {
-            // Listing mode: fetch offset+limit docs, sort by kind then FQN, then slice
-            let pre_filter_count = searcher.search(&combined, &Count)?;
-            let fetch_count = if sq.classpath.is_some() {
-                pre_filter_count
-            } else {
-                sq.offset.saturating_add(sq.limit)
-            };
-            let (top_docs, _) =
-                searcher.search(&combined, &(TopDocs::with_limit(fetch_count), Count))?;
+        let limit = sq.limit.min(max_docs - sq.offset);
+        let collector = if is_listing && sq.classpath.is_some() {
+            // Keep the global kind/FQN ordering for classpath listings.
+            let count = searcher.search(&combined, &Count)?;
+            if sq.offset >= count {
+                return Ok((vec![], count, matched_gavs));
+            }
+            TopDocs::with_limit(count)
+        } else if is_listing {
+            TopDocs::with_limit(sq.offset + limit)
+        } else {
+            TopDocs::with_limit(limit).and_offset(sq.offset)
+        };
+        let (top_docs, total_count) = searcher.search(&combined, &(collector, Count))?;
+        let mut results = Vec::with_capacity(top_docs.len());
+        for (_, addr) in top_docs {
+            let doc = searcher.doc(addr)?;
+            results.push(doc_to_search_result(&schema, &doc));
+        }
 
-            let mut all_results: Vec<SearchResult> = top_docs
-                .into_iter()
-                .map(|(_score, addr)| {
-                    let doc: tantivy::TantivyDocument = searcher.doc(addr).unwrap();
-                    doc_to_search_result(&schema, &doc)
-                })
-                .collect();
-
-            all_results.sort_by(|a, b| {
+        if is_listing {
+            results.sort_by(|a, b| {
                 let kind_order = |k: &SymbolKind| -> u8 {
                     match k {
                         SymbolKind::Class => 0,
@@ -161,43 +178,7 @@ impl IndexReader {
                     .then_with(|| a.fqn.cmp(&b.fqn))
             });
 
-            // Apply classpath filter before pagination in listing mode
-            if let Some(classpath_filter) = sq.classpath {
-                all_results.retain(|r| r.classpaths.iter().any(|s| s == classpath_filter));
-                let total = all_results.len();
-                let sliced: Vec<SearchResult> = all_results
-                    .into_iter()
-                    .skip(sq.offset)
-                    .take(sq.limit)
-                    .collect();
-                return Ok((sliced, total, matched_gavs));
-            }
-
-            let sliced: Vec<SearchResult> = all_results
-                .into_iter()
-                .skip(sq.offset)
-                .take(sq.limit)
-                .collect();
-            (sliced, pre_filter_count)
-        } else {
-            // Search mode: let Tantivy handle offset/limit with relevance ranking
-            let (top_docs, total_count) = searcher.search(
-                &combined,
-                &(TopDocs::with_limit(sq.limit).and_offset(sq.offset), Count),
-            )?;
-            let results: Vec<SearchResult> = top_docs
-                .into_iter()
-                .map(|(_score, addr)| {
-                    let doc: tantivy::TantivyDocument = searcher.doc(addr).unwrap();
-                    doc_to_search_result(&schema, &doc)
-                })
-                .collect();
-            (results, total_count)
-        };
-
-        // Classpath filter (post-query refinement, search mode only)
-        if let Some(classpath_filter) = sq.classpath {
-            results.retain(|r| r.classpaths.iter().any(|s| s == classpath_filter));
+            results = results.into_iter().skip(sq.offset).take(limit).collect();
         }
 
         Ok((results, total_count, matched_gavs))
@@ -310,7 +291,10 @@ impl IndexReader {
             let term = tantivy::Term::from_field_text(pkg_field, &pkg);
             let query = TermQuery::new(term, IndexRecordOption::Basic);
             let count = searcher.search(&query, &Count)?;
-            results.push((pkg, count));
+            // Deleted documents can leave terms behind until a segment merge.
+            if count > 0 {
+                results.push((pkg, count));
+            }
         }
 
         Ok(results)
@@ -322,28 +306,13 @@ impl IndexReader {
     /// Returns `(packages, matched_gavs)`.
     pub fn list_packages_for_dependency(&self, dep: &str) -> Result<PackagesWithGavs> {
         let schema = self.index.schema();
-        let searcher = self.reader.searcher();
-        let pkg_field = schema.get_field("package").unwrap();
-
         let (filter, matched_gavs) = self.build_gav_filter(&schema, dep)?;
         let query = match filter {
             Some(q) => q,
             None => return Ok((vec![], vec![])),
         };
 
-        let total = searcher.search(&query, &Count)?;
-        let top_docs = searcher.search(&query, &TopDocs::with_limit(total))?;
-
-        let mut pkg_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for (_score, addr) in top_docs {
-            let doc: tantivy::TantivyDocument = searcher.doc(addr)?;
-            if let Some(pkg_val) = doc.get_first(pkg_field).and_then(|v| v.as_str()) {
-                *pkg_counts.entry(pkg_val.to_string()).or_insert(0) += 1;
-            }
-        }
-
-        let results: Vec<(String, usize)> = pkg_counts.into_iter().collect();
-        Ok((results, matched_gavs))
+        Ok((self.package_counts(query.as_ref())?, matched_gavs))
     }
 
     /// List unique packages for a specific set of GAV strings.
@@ -356,9 +325,7 @@ impl IndexReader {
         }
 
         let schema = self.index.schema();
-        let searcher = self.reader.searcher();
         let gav_field = schema.get_field("gav").unwrap();
-        let pkg_field = schema.get_field("package").unwrap();
 
         let clauses: Vec<(Occur, Box<dyn tantivy::query::Query>)> = gavs
             .iter()
@@ -373,19 +340,25 @@ impl IndexReader {
             .collect();
 
         let query = BooleanQuery::new(clauses);
-        let total = searcher.search(&query, &Count)?;
-        let top_docs = searcher.search(&query, &TopDocs::with_limit(total))?;
+        Ok((
+            self.package_counts(&query)?,
+            gavs.iter().map(|s| s.to_string()).collect(),
+        ))
+    }
 
+    fn package_counts(&self, query: &dyn tantivy::query::Query) -> Result<Vec<(String, usize)>> {
+        let searcher = self.reader.searcher();
+        let pkg_field = self.index.schema().get_field("package")?;
         let mut pkg_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for (_score, addr) in top_docs {
+        // Aggregation needs every matching document, including the empty set.
+        for addr in searcher.search(query, &DocSetCollector)? {
             let doc: tantivy::TantivyDocument = searcher.doc(addr)?;
             if let Some(pkg_val) = doc.get_first(pkg_field).and_then(|v| v.as_str()) {
                 *pkg_counts.entry(pkg_val.to_string()).or_insert(0) += 1;
             }
         }
 
-        let results: Vec<(String, usize)> = pkg_counts.into_iter().collect();
-        Ok((results, gavs.iter().map(|s| s.to_string()).collect()))
+        Ok(pkg_counts.into_iter().collect())
     }
 
     /// List all unique GAVs in the index with their symbol counts.
@@ -416,7 +389,10 @@ impl IndexReader {
             let term = tantivy::Term::from_field_text(gav_field, &gav);
             let query = TermQuery::new(term, IndexRecordOption::Basic);
             let count = searcher.search(&query, &Count)?;
-            results.push((gav, count));
+            // Deleted documents can leave terms behind until a segment merge.
+            if count > 0 {
+                results.push((gav, count));
+            }
         }
 
         Ok(results)

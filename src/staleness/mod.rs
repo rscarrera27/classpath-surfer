@@ -25,11 +25,11 @@ pub fn is_stale(project_dir: &Path) -> Result<bool> {
         return Ok(true);
     }
 
-    // Try lockfile-based check first
-    if let Some(stale) = lockfile::check_lockfile(project_dir)? {
-        return Ok(stale);
+    // The root lockfile does not cover included builds.
+    if lockfile::check_lockfile(project_dir)? == Some(true) {
+        return Ok(true);
     }
 
-    // Fallback to build file mtime check
+    // Also check build files across all participating projects.
     buildfiles::check_build_files(project_dir)
 }

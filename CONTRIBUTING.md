@@ -28,7 +28,10 @@ cargo test --test unit
 cargo test --test integration --test integration_mutation --test cli
 
 # JDK/Gradle compatibility matrix (CI runs this automatically)
-JAVA_17_HOME=/path/to/jdk17 cargo test --test matrix -- --test-threads=1
+JAVA_11_HOME=/path/to/jdk11 \
+JAVA_17_HOME=/path/to/jdk17 \
+JAVA_21_HOME=/path/to/jdk21 \
+cargo test --locked --test matrix -- --test-threads=1
 ```
 
 All checks must pass before submitting a PR.

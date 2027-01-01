@@ -7,7 +7,7 @@ use crate::error::CliError;
 
 use super::{ClasspathManifest, DependencyInfo, ModuleManifest};
 
-/// Read per-module JSON files from `build/classpath-surfer/` and merge into one manifest.
+/// Read per-module JSON files from the current Gradle export and merge into one manifest.
 pub fn merge_module_manifests(build_dir: &Path) -> Result<ClasspathManifest> {
     let surfer_dir = build_dir.join("classpath-surfer");
     let mut modules = Vec::new();

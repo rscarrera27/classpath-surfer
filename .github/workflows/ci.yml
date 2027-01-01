@@ -80,24 +80,13 @@ jobs:
         run: cargo test --test integration --test integration_mutation --test cli
 
   matrix:
-    name: Matrix (JDK ${{ matrix.jdk }}, Gradle ${{ matrix.gradle }}, ${{ matrix.os }})
+    name: Gradle and Boot (JDK ${{ matrix.jdk }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            jdk: 17
-            gradle: "7.6.4"
-          - os: ubuntu-latest
-            jdk: 21
-            gradle: "8.14"
-          - os: macos-latest
-            jdk: 17
-            gradle: "7.6.4"
-          - os: macos-latest
-            jdk: 21
-            gradle: "8.14"
+        os: [ubuntu-latest, macos-latest]
+        jdk: [11, 17, 21]
     steps:
       - uses: actions/checkout@v4
 
@@ -122,4 +111,4 @@ jobs:
         run: brew install protobuf
 
       - name: Matrix tests
-        run: cargo test --test matrix -- --test-threads=1
+        run: cargo test --locked --test matrix -- jdk${{ matrix.jdk }}_ --test-threads=1

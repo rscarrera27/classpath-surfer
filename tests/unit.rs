@@ -123,12 +123,12 @@ fn init_idempotent() {
     .unwrap();
 
     // First init
-    cli::init::run(&project_dir).expect("first init should succeed");
+    cli::init::install(&project_dir).expect("first init should succeed");
     let config1 =
         std::fs::read_to_string(project_dir.join(".classpath-surfer/config.json")).unwrap();
 
     // Second init (idempotent)
-    cli::init::run(&project_dir).expect("second init should succeed");
+    cli::init::install(&project_dir).expect("second init should succeed");
     let config2 =
         std::fs::read_to_string(project_dir.join(".classpath-surfer/config.json")).unwrap();
 
@@ -607,4 +607,94 @@ fn suffix_glob_reversed_regex_construction() {
             .is_match("tcelloc.nommoc.elgoog.moc")
     );
     assert!(!regex::Regex::new(&regex).unwrap().is_match("gnirts.modnar"));
+}
+
+#[test]
+fn packages_for_dependency_without_symbols() {
+    use classpath_surfer::index::{reader::IndexReader, schema::build_schema};
+    let dir = tempfile::tempdir().unwrap();
+    tantivy::Index::create_in_dir(dir.path(), build_schema()).unwrap();
+    let reader = IndexReader::open(dir.path()).unwrap();
+    let gav = "example:empty:1";
+    for (packages, gavs) in [
+        reader.list_packages_for_dependency(gav).unwrap(),
+        reader.list_packages_for_gavs(&[gav]).unwrap(),
+    ] {
+        assert!(packages.is_empty());
+        assert_eq!(gavs, [gav]);
+    }
+}
+
+#[test]
+fn classpath_filter_precedes_pagination() {
+    use classpath_surfer::index::{reader::IndexReader, schema::build_schema};
+    let dir = tempfile::tempdir().unwrap();
+    let schema = build_schema();
+    let index = tantivy::Index::create_in_dir(dir.path(), schema.clone()).unwrap();
+    let mut writer = index
+        .writer_with_num_threads::<tantivy::TantivyDocument>(1, 20_000_000)
+        .unwrap();
+    for cp in ["runtime", "compile,runtime"] {
+        writer
+            .add_document(tantivy::doc!(
+                schema.get_field("fqn").unwrap() => "example.foo.Bar",
+                schema.get_field("classpaths").unwrap() => cp
+            ))
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    let reader = IndexReader::open(dir.path()).unwrap();
+    let mut sq = SearchQuery::with_types("example.foo.Bar", &[]);
+    sq.classpath = Some("compile");
+    for query in [Some("example.foo.Bar"), None] {
+        sq.query = query;
+        sq.limit = 1;
+        let (rows, total, _) = reader.search(&sq).unwrap();
+        assert_eq!((rows.len(), total), (1, 1));
+        sq.limit = 0;
+        let (rows, total, _) = reader.search(&sq).unwrap();
+        assert_eq!((rows.len(), total), (0, 1));
+    }
+    sq.limit = 1;
+    sq.classpath = Some("test");
+    assert_eq!(reader.search(&sq).unwrap().1, 0);
+}
+
+#[test]
+fn deleted_dependency_is_absent_from_browse_lists() {
+    use classpath_surfer::index::{reader::IndexReader, schema::build_schema};
+    use classpath_surfer::tui::search::{self, BrowserConfig, ColumnFocus};
+    let dir = tempfile::tempdir().unwrap();
+    let index_dir = dir.path().join(".classpath-surfer/index");
+    std::fs::create_dir_all(&index_dir).unwrap();
+    let schema = build_schema();
+    let index = tantivy::Index::create_in_dir(&index_dir, schema.clone()).unwrap();
+    let gav = schema.get_field("gav").unwrap();
+    let package = schema.get_field("package").unwrap();
+    let mut writer = index
+        .writer_with_num_threads::<tantivy::TantivyDocument>(1, 20_000_000)
+        .unwrap();
+    for name in ["removed", "kept"] {
+        writer
+            .add_document(tantivy::doc!(gav => name, package => name))
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    writer.delete_term(tantivy::Term::from_field_text(gav, "removed"));
+    writer.commit().unwrap();
+    // Issue #1: run the actual browser filter against an unmerged deletion.
+    // No matches exits before entering raw terminal mode.
+    search::run(
+        dir.path(),
+        &BrowserConfig {
+            initial_focus: ColumnFocus::Pkg,
+            pkg_query: Some("removed"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let reader = IndexReader::open(&index_dir).unwrap();
+    let expected = vec![("kept".to_string(), 1)];
+    assert_eq!(reader.list_gavs().unwrap(), expected);
+    assert_eq!(reader.list_packages().unwrap(), expected);
 }

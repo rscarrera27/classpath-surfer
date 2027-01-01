@@ -22,7 +22,7 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
     common::set_gradle_version(&project_dir, gradle_version);
 
     // Init
-    cli::init::run(&project_dir).expect("init should succeed");
+    cli::init::install(&project_dir).expect("init should succeed");
 
     // Refresh with specific JAVA_HOME
     common::refresh_with_java_home(&project_dir, java_home);
@@ -179,4 +179,221 @@ fn jdk21_gradle8_5() {
 fn jdk21_gradle8_14() {
     let java_home = require_jdk!("21");
     run_matrix_test(&java_home, "21", "8.14");
+}
+
+// Exercise the Boot plugin, its native Gradle BOM and a runtime-only dependency.
+// Use a JVM subproject under a non-JVM root, with configuration caching enabled.
+fn run_boot_test(java_home: &std::path::Path, gradle: &str, boot: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = common::copy_fixture_project(temp.path());
+    common::set_gradle_version(&project, gradle);
+    std::fs::write(
+        project.join("settings.gradle"),
+        "rootProject.name = 'boot-test'\ninclude ':service'\n",
+    )
+    .unwrap();
+    let service = project.join("service");
+    std::fs::create_dir(&service).unwrap();
+    let build = r#"
+plugins {
+    java
+    id("org.springframework.boot") version "BOOT_VERSION"
+}
+dependencies {
+    implementation(platform(org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES))
+    implementation("org.springframework.boot:spring-boot-starter-webmvc")
+    runtimeOnly("com.h2database:h2")
+}
+"#;
+    std::fs::write(
+        service.join("build.gradle.kts"),
+        build.replace("BOOT_VERSION", boot),
+    )
+    .unwrap();
+    let isolation = match gradle {
+        "9.9.4" => "org.gradle.isolated-projects=true",
+        "9.0.0" => "org.gradle.unsafe.isolated-projects=true",
+        _ => "",
+    };
+    let properties = format!(
+        "org.gradle.configuration-cache=true\norg.gradle.configuration-cache.problems=fail\n{isolation}\n"
+    );
+    std::fs::write(project.join("gradle.properties"), &properties).unwrap();
+    let run = |args: &[&str]| {
+        let output = common::cli_cmd(&project)
+            .env("JAVA_HOME", java_home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Gradle {gradle}, Boot {boot}, {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    for args in [&["index", "init"][..], &["index", "refresh", "--force"]] {
+        run(args);
+        let reader = IndexReader::open(&project.join(".classpath-surfer/index")).unwrap();
+        let find = |name: &str| {
+            let (rows, count, _) = reader
+                .search(&SearchQuery::with_types(name, &[SymbolKind::Class]))
+                .unwrap();
+            assert_eq!(count, 1, "Gradle {gradle}, Boot {boot}: {name}");
+            rows.into_iter().next().unwrap()
+        };
+        let application = find("org.springframework.boot.SpringApplication");
+        assert_eq!(
+            application.gav,
+            format!("org.springframework.boot:spring-boot:{boot}")
+        );
+        assert_eq!(application.source, "source_jar");
+        assert_eq!(application.classpaths, ["compile", "runtime"]);
+        find("org.springframework.web.servlet.DispatcherServlet");
+        assert_eq!(find("org.h2.Driver").classpaths, ["runtime"]);
+    }
+    assert_eq!(
+        std::fs::read_to_string(project.join("gradle.properties")).unwrap(),
+        properties
+    );
+}
+
+#[test]
+fn jdk17_gradle9_0_boot4_0() {
+    run_boot_test(&require_jdk!("17"), "9.0.0", "4.0.11");
+}
+
+#[test]
+fn jdk21_gradle9_9_boot4_2() {
+    run_boot_test(&require_jdk!("21"), "9.9.4", "4.2.1");
+}
+
+#[test]
+fn jdk21_gradle8_14_boot4_0() {
+    run_boot_test(&require_jdk!("21"), "8.14", "4.0.11");
+}
+
+fn run_composite_test(java_home: &std::path::Path, gradle: &str) {
+    use classpath_surfer::staleness;
+    let properties = if gradle.starts_with("7.") {
+        "org.gradle.unsafe.configuration-cache=true\n"
+    } else {
+        "org.gradle.configuration-cache=true\n"
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = common::copy_fixture_project(temp.path());
+    common::set_gradle_version(&project_dir, gradle);
+    std::fs::write(project_dir.join("gradle.properties"), properties).unwrap();
+    let included = project_dir.join("tools");
+    std::fs::create_dir_all(included.join("lib")).unwrap();
+    std::fs::write(
+        included.join("settings.gradle"),
+        "rootProject.name = 'tools'\ninclude ':lib'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        included.join("lib/build.gradle"),
+        "plugins { id 'java' }\nrepositories { mavenCentral() }\n\
+         dependencies { implementation 'com.google.code.gson:gson:2.11.0' }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project_dir.join("settings.gradle"),
+        "rootProject.name = 'main'\ninclude ':lib'\nincludeBuild 'tools'\n",
+    )
+    .unwrap();
+    let output = common::cli_cmd(&project_dir)
+        .env("JAVA_HOME", java_home)
+        .args(["index", "init"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lookup = || {
+        let reader = IndexReader::open(&project_dir.join(".classpath-surfer/index")).unwrap();
+        reader
+            .search(&SearchQuery::with_types(
+                "com.google.gson.Gson",
+                &[SymbolKind::Class],
+            ))
+            .unwrap()
+            .1
+    };
+    assert_eq!(lookup(), 1);
+    assert!(!staleness::is_stale(&project_dir).unwrap());
+    let manifest = common::read_manifest(&project_dir);
+    assert!(manifest.modules.iter().any(|m| m.module_path == ":lib"));
+    assert!(
+        manifest
+            .modules
+            .iter()
+            .any(|m| m.module_path == ":tools:lib")
+    );
+    assert!(
+        manifest
+            .all_dependencies()
+            .iter()
+            .any(|d| d.artifact == "gson")
+    );
+    assert!(
+        !project_dir
+            .join(".gradle/init.d/classpath-surfer.gradle")
+            .exists()
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join("gradle.properties")).unwrap(),
+        properties
+    );
+
+    // Removing the only JVM plugin from the included build should evict Gson.
+    std::fs::rename(
+        included.join("lib/build.gradle"),
+        included.join("lib/old.gradle"),
+    )
+    .unwrap();
+    assert!(staleness::is_stale(&project_dir).unwrap());
+    let refresh = common::cli_cmd(&project_dir)
+        .env("JAVA_HOME", java_home)
+        .args(["index", "refresh"])
+        .output()
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    assert_eq!(lookup(), 0);
+    let reader = IndexReader::open(&project_dir.join(".classpath-surfer/index")).unwrap();
+    assert!(
+        reader
+            .search(&SearchQuery::with_types(
+                "org.apache.commons.lang3.StringUtils",
+                &[SymbolKind::Class]
+            ))
+            .unwrap()
+            .1
+            > 0
+    );
+}
+
+#[test]
+fn jdk11_gradle7_0_composite() {
+    run_composite_test(&require_jdk!("11"), "7.0");
+}
+
+#[test]
+fn jdk17_gradle8_0_composite() {
+    run_composite_test(&require_jdk!("17"), "8.0");
+}
+
+#[test]
+fn jdk21_gradle8_14_composite() {
+    run_composite_test(&require_jdk!("21"), "8.14");
+}
+
+#[test]
+fn jdk21_gradle9_9_composite() {
+    run_composite_test(&require_jdk!("21"), "9.9.4");
 }

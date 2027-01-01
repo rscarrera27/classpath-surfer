@@ -3,7 +3,7 @@
 ///
 /// The task resolves the requested configurations, collects binary and source JAR
 /// paths along with their Maven coordinates, and writes per-module JSON manifests
-/// under `build/classpath-surfer/`.
+/// in the shared export directory.
 pub const INIT_SCRIPT: &str = r#"
 allprojects { project ->
     project.afterEvaluate {
@@ -17,12 +17,13 @@ allprojects { project ->
                 group = 'classpath-surfer'
 
                 doLast {
-                    def outputDir = new File(project.rootDir, "build/classpath-surfer")
+                    def outputDir = new File(System.getProperty('classpathSurfer.exportDir'), 'classpath-surfer')
                     outputDir.mkdirs()
-
-                    def moduleName = project.path.replace(':', '_')
-                    if (moduleName.isEmpty()) moduleName = '_root'
-                    def outputFile = new File(outputDir, "classpath-${moduleName}.json")
+                    def outputFile = File.createTempFile('classpath-', '.json', outputDir)
+                    def modulePath = project.path
+                    if (project.gradle.parent != null) {
+                        modulePath = ":" + project.rootProject.name + (project.path == ":" ? "" : project.path)
+                    }
 
                     def configNames = (project.findProperty('classpathSurfer.configurations')
                         ?: 'compileClasspath,runtimeClasspath').split(',')
@@ -100,7 +101,7 @@ allprojects { project ->
                     }
 
                     def manifest = [
-                        module_path: project.path,
+                        module_path: modulePath,
                         configurations: configs
                     ]
 
@@ -109,6 +110,34 @@ allprojects { project ->
                     )
                     project.logger.lifecycle("classpath-surfer: Wrote ${outputFile}")
                 }
+            }
+        }
+    }
+}
+
+// IncludedBuild.task targets a single task, so each build root aggregates
+// its JVM subprojects, even when the root itself has no JVM plugin.
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    def taskName = 'classpathSurferExport'
+    if (!root.tasks.names.contains(taskName)) {
+        root.tasks.register(taskName)
+    }
+    root.tasks.named(taskName).configure { task ->
+        root.subprojects.each { sub ->
+            if (sub.tasks.names.contains(taskName)) {
+                task.dependsOn(sub.tasks.named(taskName))
+            }
+        }
+        // Report actual project directories, including remapped subprojects.
+        task.doLast {
+            def dir = new File(System.getProperty('classpathSurfer.exportDir'))
+            def paths = root.allprojects.collect { it.projectDir.absolutePath }
+            File.createTempFile('projects-', '.json', dir).text = groovy.json.JsonOutput.toJson(paths)
+        }
+        if (gradle.parent == null) {
+            gradle.includedBuilds.each { build ->
+                task.dependsOn(build.task(":classpathSurferExport"))
             }
         }
     }

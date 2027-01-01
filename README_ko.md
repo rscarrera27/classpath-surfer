@@ -67,6 +67,10 @@ classpath-surfer index status
 # → 38 dependencies, 77,219 symbols indexed, 2.1 MB on disk
 ```
 
+클래스패스를 추출하는 명령에서만 Gradle 설정 캐시와 프로젝트 격리(Isolated Projects)를 끕니다. 일반 빌드에는 기존 설정을 그대로 적용합니다. 초기화 스크립트는 `.classpath-surfer/`에 저장하며 추출할 때만 불러옵니다.
+
+첫 추출이 실패하면 `index init`은 오류로 종료됩니다. Gradle 오류를 해결한 뒤 `classpath-surfer index refresh`로 다시 시도하세요. 기존 인덱스에 `includeBuild` 의존성이 누락됐다면 `classpath-surfer index refresh --force`를 한 번 실행하세요.
+
 ### 심볼 찾기
 
 ```bash
@@ -265,8 +269,26 @@ CLI 플래그(`--decompiler`, `--configurations`, `--no-decompile`)가 설정 �
 
 ## 요구사항
 
-- **Gradle** 프로젝트 (`gradlew` 또는 `PATH`에 `gradle`)
-- **JDK** (`show` 커맨드의 디컴파일 기능 사용 시에만 필요)
+- **Gradle 7.x, 8.x, 9.x** JVM 프로젝트를 지원합니다. 프로젝트의 `gradlew`를 우선 사용하고, 없으면 `PATH`의 `gradle`을 실행합니다.
+- 인덱싱에는 프로젝트의 [Gradle 버전과 호환되는 JDK](https://docs.gradle.org/current/userguide/compatibility.html)가 필요합니다. `show`에서 디컴파일할 때도 Java를 사용합니다.
+
+### 호환성 테스트
+
+| Gradle | 테스트한 JDK | 검증 대상 |
+|---|---|---|
+| 7.0 | 11 | 복합 빌드와 증분 갱신 |
+| 7.6.4 | 17 | Java 및 Kotlin 의존성 |
+| 8.0 | 17 | 복합 빌드와 증분 갱신 |
+| 8.5, 8.14 | 17, 21 | Java 및 Kotlin 의존성 |
+| 8.14, 9.9.4 | 21 | 복합 빌드와 증분 갱신 |
+
+[Spring Boot 4](https://docs.spring.io/spring-boot/system-requirements.html)는 Java 17 이상과 Gradle 8.14 이상인 8.x 또는 9.x가 필요합니다. 아래 조합에서는 Kotlin DSL에 Boot 플러그인과 의존성 BOM을 적용해 Spring MVC와 런타임 전용 H2 드라이버를 인덱싱합니다.
+
+| JDK | Gradle | Spring Boot |
+|---|---|---|
+| 21 | 8.14 | 4.0.11 |
+| 17 | 9.0.0 | 4.0.11 |
+| 21 | 9.9.4 | 4.2.1 |
 
 소스 빌드 요구사항은 [CONTRIBUTING_ko.md](CONTRIBUTING_ko.md)를 참고하세요.
 

@@ -76,9 +76,12 @@ pub fn run_with_java_home(
     spinner.set_message("Running Gradle to extract classpath...");
     spinner.enable_steady_tick(std::time::Duration::from_millis(120));
 
+    // Give all builds in this invocation a shared, empty output directory.
+    let export_dir = tempfile::tempdir_in(surfer_dir.canonicalize()?)?;
     runner::run_export_task(
         project_dir,
         &init_script_path,
+        export_dir.path(),
         configurations,
         java_home,
         timeout_secs,
@@ -88,8 +91,7 @@ pub fn run_with_java_home(
     eprintln!("Gradle export complete.");
 
     // 2. Merge per-module manifests
-    let build_dir = project_dir.join("build");
-    let current_manifest = merge::merge_module_manifests(&build_dir)?;
+    let current_manifest = merge::merge_module_manifests(export_dir.path())?;
 
     // Save the current manifest
     let manifest_path = surfer_dir.join("classpath-manifest.json");
@@ -165,8 +167,9 @@ pub fn run_with_java_home(
 
         if manifest_diff.added.is_empty() && manifest_diff.removed.is_empty() {
             eprintln!("No dependency changes detected. Index is up to date.");
-            // Still update the staleness markers
-            staleness::writer::update_markers(project_dir)?;
+            // Module membership can change even with the same set of GAVs.
+            std::fs::write(&indexed_manifest_path, &manifest_json)?;
+            staleness::writer::update_markers(project_dir, export_dir.path())?;
             return Ok(RefreshOutput {
                 mode: "up_to_date".to_string(),
                 dependencies_processed: 0,
@@ -240,7 +243,7 @@ pub fn run_with_java_home(
     std::fs::write(&indexed_manifest_path, &manifest_json)?;
 
     // 5. Update staleness markers
-    staleness::writer::update_markers(project_dir)?;
+    staleness::writer::update_markers(project_dir, export_dir.path())?;
 
     eprintln!("Done.");
     Ok(output)

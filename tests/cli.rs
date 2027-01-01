@@ -358,3 +358,22 @@ fn agentic_search_package_standalone() {
     assert_eq!(json["package"], "com.google.gson");
     assert!(json["total_matches"].as_u64().unwrap() > 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn init_reports_failed_gradle_export() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let wrapper = temp.path().join("gradlew");
+    std::fs::write(&wrapper, "#!/bin/sh\necho export-failed >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = common::cli_cmd(temp.path())
+        .args(["index", "init"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("export-failed"));
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("Initialization complete"));
+    }
+}

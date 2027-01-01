@@ -28,7 +28,10 @@ cargo test --test unit
 cargo test --test integration --test integration_mutation --test cli
 
 # JDK/Gradle 호환성 매트릭스 (CI에서 자동 실행)
-JAVA_17_HOME=/path/to/jdk17 cargo test --test matrix -- --test-threads=1
+JAVA_11_HOME=/path/to/jdk11 \
+JAVA_17_HOME=/path/to/jdk17 \
+JAVA_21_HOME=/path/to/jdk21 \
+cargo test --locked --test matrix -- --test-threads=1
 ```
 
 PR을 제출하기 전에 모든 검사가 통과해야 합니다.

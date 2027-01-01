@@ -11,10 +11,28 @@ use crate::model::InitOutput;
 /// Initialize classpath-surfer in the given project directory.
 ///
 /// Creates the `.classpath-surfer/` directory, writes a default `config.json`,
-/// installs the Gradle init script into `.gradle/init.d/`, appends
+/// installs the Gradle init script into `.classpath-surfer/`, appends
 /// `.classpath-surfer/` to `.gitignore`, and runs an initial refresh.
 /// Returns a summary of actions performed.
 pub fn run(project_dir: &Path) -> Result<InitOutput> {
+    let mut output = install(project_dir)?;
+    eprintln!("Running initial refresh...");
+    let config = Config::load(project_dir)?;
+    let refresh = refresh::run(
+        project_dir,
+        &config.configurations,
+        false,
+        config.gradle_timeout.unwrap_or(300),
+    )?;
+    output.actions.push(format!(
+        "Initial refresh: {} mode, {} dependencies, {} symbols",
+        refresh.mode, refresh.dependencies_processed, refresh.symbols_indexed
+    ));
+    Ok(output)
+}
+
+/// Install project files without invoking Gradle.
+pub fn install(project_dir: &Path) -> Result<InitOutput> {
     let mut actions = Vec::new();
 
     // 1. Create .classpath-surfer directory
@@ -29,15 +47,14 @@ pub fn run(project_dir: &Path) -> Result<InitOutput> {
     actions.push(format!("Created {}", surfer_dir.display()));
 
     // 2. Write default config
-    let config = Config::default();
-    config.save(project_dir)?;
-    eprintln!("Wrote config.json");
-    actions.push("Wrote config.json".to_string());
+    if !surfer_dir.join("config.json").exists() {
+        Config::default().save(project_dir)?;
+        eprintln!("Wrote config.json");
+        actions.push("Wrote config.json".to_string());
+    }
 
-    // 3. Install Gradle init script
-    let gradle_init_dir = project_dir.join(".gradle/init.d");
-    std::fs::create_dir_all(&gradle_init_dir)?;
-    let init_script_path = gradle_init_dir.join("classpath-surfer.gradle");
+    // 3. Only load the script via --init-script during export.
+    let init_script_path = surfer_dir.join("init-script.gradle");
     std::fs::write(&init_script_path, init_script::INIT_SCRIPT).map_err(|e| {
         CliError::general(
             "INIT_FAILED",
@@ -56,28 +73,6 @@ pub fn run(project_dir: &Path) -> Result<InitOutput> {
     // 4. Update .gitignore
     update_gitignore(project_dir)?;
     actions.push("Updated .gitignore".to_string());
-
-    eprintln!("Initialization complete. Running initial refresh...");
-
-    // 5. Run initial refresh (best-effort — Gradle may not be available yet)
-    let default_configs: Vec<String> = ["compileClasspath", "runtimeClasspath"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    match refresh::run(project_dir, &default_configs, false, 300) {
-        Ok(refresh_output) => {
-            actions.push(format!(
-                "Initial refresh: {} mode, {} dependencies, {} symbols",
-                refresh_output.mode,
-                refresh_output.dependencies_processed,
-                refresh_output.symbols_indexed
-            ));
-        }
-        Err(e) => {
-            eprintln!("Initial refresh skipped: {e}");
-            actions.push(format!("Initial refresh skipped: {e}"));
-        }
-    }
 
     Ok(InitOutput { actions })
 }

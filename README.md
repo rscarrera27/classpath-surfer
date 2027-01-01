@@ -67,6 +67,10 @@ classpath-surfer index status
 # → 38 dependencies, 77,219 symbols indexed, 2.1 MB on disk
 ```
 
+The exporter disables Gradle’s configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
+
+If the initial export fails, `index init` exits with an error. Fix the Gradle error and retry with `classpath-surfer index refresh`. For an existing index built without dependencies from `includeBuild`, run `classpath-surfer index refresh --force` once.
+
 ### Find a symbol
 
 ```bash
@@ -264,8 +268,26 @@ CLI flags (`--decompiler`, `--configurations`, `--no-decompile`) override config
 
 ## Requirements
 
-- **Gradle** project with `gradlew` (or `gradle` on `PATH`)
-- **JDK** (only needed for decompilation via `show`)
+- **Gradle 7.x, 8.x and 9.x** JVM projects are supported. The CLI uses the project's `gradlew` when available and falls back to `gradle` on `PATH`.
+- Indexing requires a [JDK compatible with your Gradle version](https://docs.gradle.org/current/userguide/compatibility.html). Decompilation via `show` also uses Java.
+
+### Compatibility tests
+
+| Gradle | JDKs tested | Coverage |
+|---|---|---|
+| 7.0 | 11 | Composite builds and incremental refresh |
+| 7.6.4 | 17 | Java and Kotlin dependencies |
+| 8.0 | 17 | Composite builds and incremental refresh |
+| 8.5, 8.14 | 17, 21 | Java and Kotlin dependencies |
+| 8.14, 9.9.4 | 21 | Composite builds and incremental refresh |
+
+[Spring Boot 4](https://docs.spring.io/spring-boot/system-requirements.html) requires Java 17 or later and Gradle 8.x (8.14 or later) or 9.x. The following Kotlin DSL builds use the Boot plugin and its dependency BOM to index Spring MVC and a runtime-only H2 driver.
+
+| JDK | Gradle | Spring Boot |
+|---|---|---|
+| 21 | 8.14 | 4.0.11 |
+| 17 | 9.0.0 | 4.0.11 |
+| 21 | 9.9.4 | 4.2.1 |
 
 For build-from-source requirements, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

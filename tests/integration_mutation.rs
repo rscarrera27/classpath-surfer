@@ -85,7 +85,6 @@ fn staleness_detection() {
     let java_home = require_jdk!("21");
     let (_temp, project_dir) = common::fresh_project("8.14");
 
-    // After init (which includes refresh via fresh_project), check staleness
     // Need a full refresh first to establish staleness baseline
     common::refresh_with_java_home(&project_dir, &java_home);
 

@@ -15,6 +15,7 @@ use crate::error::CliError;
 pub fn run_export_task(
     project_dir: &Path,
     init_script_path: &Path,
+    export_dir: &Path,
     configurations: &[String],
     java_home: Option<&Path>,
     timeout_secs: u64,
@@ -25,6 +26,16 @@ pub fn run_export_task(
 
     let mut cmd = Command::new(&gradle_cmd);
     cmd.current_dir(project_dir)
+        // Export reads Project at execution time. Isolated Projects requires
+        // the configuration cache, so disable both for this invocation only.
+        // Older Gradle versions use the "unsafe" property name.
+        .arg("-Dorg.gradle.isolated-projects=false")
+        .arg("-Dorg.gradle.unsafe.isolated-projects=false")
+        .arg("--no-configuration-cache")
+        .arg(format!(
+            "-DclasspathSurfer.exportDir={}",
+            export_dir.display()
+        ))
         .arg("--init-script")
         .arg(init_script_path)
         .arg(format!("-PclasspathSurfer.configurations={configs_prop}"))
