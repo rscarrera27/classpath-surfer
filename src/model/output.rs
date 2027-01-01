@@ -161,7 +161,11 @@ pub struct StatusOutput {
     pub without_source_jars: usize,
     /// Number of indexed symbols (if index exists).
     pub indexed_symbols: Option<usize>,
-    /// Whether the index is stale (dependencies changed).
+    /// Format stored on disk, absent for legacy or missing indexes.
+    pub index_version: Option<u32>,
+    /// Index format required by this binary.
+    pub required_index_version: u32,
+    /// Whether the index format or dependency inputs are stale.
     pub is_stale: bool,
     /// Human-readable index size on disk.
     pub index_size: Option<String>,

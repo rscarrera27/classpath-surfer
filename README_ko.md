@@ -69,7 +69,20 @@ classpath-surfer index status
 
 클래스패스를 추출하는 명령에서만 Gradle 설정 캐시와 프로젝트 격리(Isolated Projects)를 끕니다. 일반 빌드에는 기존 설정을 그대로 적용합니다. 초기화 스크립트는 `.classpath-surfer/`에 저장하며 추출할 때만 불러옵니다.
 
-첫 추출이 실패하면 `index init`은 오류로 종료됩니다. Gradle 오류를 해결한 뒤 `classpath-surfer index refresh`로 다시 시도하세요. 기존 인덱스에 `includeBuild` 의존성이 누락됐다면 `classpath-surfer index refresh --force`를 한 번 실행하세요.
+첫 추출이 실패하면 `index init`은 오류로 종료됩니다. Gradle 오류를 해결한 뒤 `classpath-surfer index refresh`로 다시 시도하세요.
+
+### 기존 프로젝트에서 업그레이드하기
+
+**0.7.0 이전에 만든 모든 인덱스**에는 버전 정보가 없습니다. CLI를 업그레이드한 뒤 각 프로젝트의 루트에서 한 번 갱신하세요.
+
+```bash
+classpath-surfer index refresh
+classpath-surfer index status
+```
+
+첫 갱신은 의존성이 그대로여도 전체 인덱스를 다시 만듭니다. `--force`나 `index clean`은 필요 없습니다. 갱신 후에는 `Index version: 1`과 `Stale: no`가 표시됩니다. 이후 앱을 업데이트해도 인덱스 버전이 같으면 기존 인덱스를 계속 사용합니다.
+
+`index status --agentic`에서 `index_version`은 저장된 정수 버전이며 버전 정보가 없으면 `null`입니다. `required_index_version`은 현재 CLI가 요구하는 버전입니다. 두 값이 다르면 검색과 소스 조회는 `INDEX_OUTDATED`를 반환합니다. `index refresh`를 실행한 뒤 원래 명령을 다시 실행하세요.
 
 ### 심볼 찾기
 
@@ -85,7 +98,7 @@ classpath-surfer search symbol Immutable
 classpath-surfer search symbol launch --type method --dependency "org.jetbrains.kotlinx:*"
 
 # "Guava에 어떤 심볼이 있는지 전부 보여줘"
-classpath-surfer search symbol --dependency "com.google.guava:guava"
+classpath-surfer search symbol --dependency "com.google.guava:guava:*"
 
 # "HTTP 클라이언트 관련 클래스 전부 보여줘"
 classpath-surfer search symbol "Http*Client" --type class
@@ -143,6 +156,8 @@ classpath-surfer search pkg --dependency "com.google.code.gson:gson:*"
 classpath-surfer search pkg --classpath compile
 ```
 
+패키지 검색 결과가 없으면 빈 목록을 반환합니다. 의존성을 제거하고 갱신하면 심볼이 남아 있지 않은 의존성과 패키지는 탐색 목록에서 사라집니다.
+
 ### AI 에이전트 / 스크립트 연동
 
 ```bash
@@ -164,7 +179,7 @@ classpath-surfer search symbol ImmutableList | head
 | `show <fqn>` | 특정 심볼의 소스 코드 표시 (기본적으로 대상 심볼에 포커싱) |
 | `index init` | Gradle init script, 기본 설정 후 초기 refresh 실행 |
 | `index refresh` | Gradle로 classpath 추출 후 심볼 인덱스 빌드/업데이트 (인덱스 최신 시 Gradle 생략; `--force`로 강제) |
-| `index status` | 인덱스 상태 표시 (의존성 수, 심볼 수, 변경 여부, 디스크 크기) |
+| `index status` | 인덱스 버전, 갱신 필요 여부, 의존성 수, 심볼 수, 디스크 사용량 확인 |
 | `index clean` | 인덱스 데이터 삭제 |
 | `--agentic` | 글로벌 플래그: AI 에이전트 및 스크립트용 구조화 JSON 출력 |
 
@@ -204,7 +219,7 @@ cargo bench --bench refresh
 
 ```mermaid
 graph TD
-    A["Gradle 프로젝트\n(gradlew)"] -- "init script가\nclasspathSurferExport 태스크 주입" --> B["Classpath\nmanifest.json"]
+    A["Gradle 프로젝트\n(gradlew)"] -- "init script가\nclasspathSurferExport 태스크 주입" --> B["classpath-manifest.json"]
     B --> C1["JAR #1"]
     B --> C2["JAR #2"]
     B --> CN["JAR #N"]
@@ -217,11 +232,11 @@ graph TD
     D --> E3["status\n(변경 감지)"]
 ```
 
-1. **추출** — Gradle init script가 모든 서브프로젝트의 `compileClasspath`와 `runtimeClasspath`를 해석하고, 각 의존성의 GAV 좌표와 JAR 경로(소스 JAR 포함)를 모듈별 JSON 매니페스트로 기록합니다.
+1. **추출** — 기본 빌드와 `includeBuild`로 포함한 빌드의 JVM 모듈에서 `compileClasspath`와 `runtimeClasspath`를 수집합니다. 이번 실행에서 생성된 모듈별 결과만 `classpath-manifest.json`에 병합합니다.
 2. **파싱** — `cafebabe` 크레이트로 각 JAR을 열어 모든 `.class` 파일에서 클래스명, 메서드, 필드, 디스크립터, 접근 플래그를 추출합니다. Kotlin 클래스의 경우 `@kotlin.Metadata` 어노테이션을 protobuf(prost)로 디코딩하여 Kotlin 네이티브 시그니처를 생성합니다. `SourceFile` 속성으로 소스 언어를 판별합니다.
 3. **인덱싱** — 추출된 심볼을 FQN, 단순 이름, camelCase 분리 토큰, 종류, 시그니처, GAV 필드와 함께 Tantivy 인덱스에 기록합니다.
-4. **검색** — 쿼리가 Tantivy 인덱스를 조회합니다. 결과는 관련도 순으로 정렬되어 테이블 또는 JSON으로 반환됩니다.
-5. **변경 감지** — 검색 시마다 lockfile 해시와 빌드 파일 수정 시간을 인덱싱 당시의 스냅샷과 비교합니다. 변경이 감지되면 `index refresh`를 요청합니다.
+4. **검색** — 전체 일치 건수를 계산하고 결과를 페이지로 나누기 전에 클래스패스 필터를 적용합니다.
+5. **변경 감지** — 인덱스 버전을 먼저 확인합니다. 버전이 같으면 루트 잠금 파일 해시와 참여 프로젝트의 빌드 파일 수정 시각을 확인합니다. 입력이 바뀌면 `index refresh`가 의존성 목록을 다시 수집해 증분 갱신합니다.
 
 ## Claude Code 통합
 
@@ -245,7 +260,7 @@ Claude Code가 외부 의존성 API를 직접 탐색하고 읽을 수 있게 해
 
 ## 설정
 
-`classpath-surfer index init`이 `.classpath-surfer/config.json`을 생성합니다:
+`classpath-surfer index init`을 실행하면 `.classpath-surfer/config.json`이 없을 때만 아래 기본값으로 생성합니다. 기존 설정은 유지합니다.
 
 ```json
 {

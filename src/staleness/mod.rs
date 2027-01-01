@@ -1,7 +1,7 @@
 //! Index staleness detection and marker persistence.
 //!
 //! Determines whether the local symbol index is out-of-date by comparing
-//! a stored lockfile hash and build-file modification times against the
+//! the index version, lockfile hash and build-file modification times against the
 //! current project state.  After a successful refresh,
 //! [`writer::update_markers`](crate::staleness::writer::update_markers) saves new staleness markers.
 
@@ -14,11 +14,16 @@ pub mod writer;
 
 use std::path::Path;
 
+use crate::index::compat;
 use anyhow::Result;
 
-/// Check if the index is stale relative to the project's dependency files.
-/// Returns Ok(true) if stale, Ok(false) if up-to-date.
+/// Check the index format before comparing project inputs.
 pub fn is_stale(project_dir: &Path) -> Result<bool> {
+    let version = compat::stored_version(&project_dir.join(".classpath-surfer/index"))?;
+    Ok(version != Some(compat::INDEX_VERSION) || dependencies_changed(project_dir)?)
+}
+
+pub(crate) fn dependencies_changed(project_dir: &Path) -> Result<bool> {
     let surfer_dir = project_dir.join(".classpath-surfer");
     if !surfer_dir.join("indexed-manifest.json").exists() {
         // No index at all

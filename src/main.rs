@@ -251,6 +251,7 @@ EXAMPLES:
         long_about = "Extract classpath from Gradle and build/update the symbol index.\n\n\
             Runs the Gradle classpathSurferExport task, merges per-module manifests,\n\
             computes a GAV-level diff, and performs incremental or full reindexing.\n\
+            Rebuilds unversioned or incompatible indexes automatically.\n\
             Skips Gradle if the index is fresh (unless --force is used).",
         after_help = "\
 EXAMPLES:
@@ -277,7 +278,7 @@ EXAMPLES:
     #[command(
         long_about = "Show index status.\n\n\
             Reports initialization state, dependency counts, indexed symbol count,\n\
-            staleness, and index disk size.",
+            index format version, staleness, and disk size.",
         after_help = "\
 EXAMPLES:
   classpath-surfer index status

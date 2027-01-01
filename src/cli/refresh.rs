@@ -7,7 +7,7 @@ use rayon::prelude::*;
 
 use crate::error::CliError;
 use crate::gradle::{init_script, runner};
-use crate::index::writer;
+use crate::index::{compat, writer};
 use crate::manifest::{self, diff, merge};
 use crate::model::RefreshOutput;
 use crate::staleness;
@@ -41,21 +41,28 @@ pub fn run_with_java_home(
     let surfer_dir = project_dir.join(".classpath-surfer");
     std::fs::create_dir_all(&surfer_dir)?;
 
-    // 0. Early return: skip Gradle if index is fresh (unless --force)
-    if !force {
-        let indexed_manifest_path = surfer_dir.join("indexed-manifest.json");
-        let index_dir = surfer_dir.join("index");
-        if indexed_manifest_path.exists()
-            && writer::is_index_schema_current(&index_dir)
-            && !staleness::is_stale(project_dir)?
-        {
-            eprintln!("Index is up to date. Skipping Gradle invocation.");
-            return Ok(RefreshOutput {
-                mode: "up_to_date".to_string(),
-                dependencies_processed: 0,
-                symbols_indexed: 0,
-            });
-        }
+    // A format change invalidates even dependencies whose GAVs are unchanged.
+    let index_dir = surfer_dir.join("index");
+    let indexed_manifest_path = surfer_dir.join("indexed-manifest.json");
+    let version = compat::stored_version(&index_dir)?;
+    let rebuild =
+        force || version != Some(compat::INDEX_VERSION) || !indexed_manifest_path.exists();
+    if !rebuild
+        && writer::is_index_schema_current(&index_dir)
+        && !staleness::dependencies_changed(project_dir)?
+    {
+        eprintln!("Index is up to date. Skipping Gradle invocation.");
+        return Ok(RefreshOutput {
+            mode: "up_to_date".to_string(),
+            dependencies_processed: 0,
+            symbols_indexed: 0,
+        });
+    }
+    if version != Some(compat::INDEX_VERSION) && index_dir.join("meta.json").exists() {
+        eprintln!(
+            "Rebuilding index for format version {}.",
+            compat::INDEX_VERSION
+        );
     }
 
     // 1. Write init script to temp location and run Gradle
@@ -99,22 +106,16 @@ pub fn run_with_java_home(
     std::fs::write(&manifest_path, &manifest_json)?;
 
     // 3. Compute diff with previous indexed manifest
-    let indexed_manifest_path = surfer_dir.join("indexed-manifest.json");
-    let index_dir = surfer_dir.join("index");
-
     let open_result = writer::open_or_create_index(&index_dir)?;
     let fields = writer::SchemaFields::new(&open_result.index.schema());
     let mut index_writer = writer::create_writer(&open_result.index)?;
-    let force_full = force || open_result.schema_rebuilt;
 
     let unique_deps = merge::deduplicate(&current_manifest);
     let classpath_map = current_manifest.classpaths_by_gav();
 
-    let output = if force_full || !indexed_manifest_path.exists() {
-        // Full index: index everything
-        // Clear existing index
+    let output = if rebuild || open_result.schema_rebuilt {
+        // Publish the replacement in one commit, without an empty intermediate index.
         index_writer.delete_all_documents()?;
-        index_writer.commit()?;
 
         let progress = ProgressBar::new(unique_deps.len() as u64);
         progress.set_style(
@@ -245,6 +246,7 @@ pub fn run_with_java_home(
     // 5. Update staleness markers
     staleness::writer::update_markers(project_dir, export_dir.path())?;
 
+    compat::record_version(&index_dir)?;
     eprintln!("Done.");
     Ok(output)
 }

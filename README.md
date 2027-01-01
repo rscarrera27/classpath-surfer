@@ -69,7 +69,20 @@ classpath-surfer index status
 
 The exporter disables Gradle’s configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
 
-If the initial export fails, `index init` exits with an error. Fix the Gradle error and retry with `classpath-surfer index refresh`. For an existing index built without dependencies from `includeBuild`, run `classpath-surfer index refresh --force` once.
+If the initial export fails, `index init` exits with an error. Fix the Gradle error and retry with `classpath-surfer index refresh`.
+
+### Upgrade an existing project
+
+**Every index built before 0.7.0** lacks a format version. After upgrading the CLI, run these commands once in each project root.
+
+```bash
+classpath-surfer index refresh
+classpath-surfer index status
+```
+
+The first refresh rebuilds the entire index even if dependencies are unchanged. You can omit `--force` and skip `index clean`. Check for `Index version: 1` and `Stale: no`. Future CLI releases can reuse the index while its format version stays the same.
+
+In `index status --agentic`, `index_version` is the stored integer or `null` for an unversioned index. `required_index_version` is the format the CLI expects. If they differ, search and source lookup return `INDEX_OUTDATED`. Run `index refresh` and retry the original command.
 
 ### Find a symbol
 
@@ -84,7 +97,7 @@ classpath-surfer search symbol Immutable
 classpath-surfer search symbol launch --type method --dependency "org.jetbrains.kotlinx:*"
 
 # List all symbols in a specific dependency
-classpath-surfer search symbol --dependency "com.google.guava:guava"
+classpath-surfer search symbol --dependency "com.google.guava:guava:*"
 
 # Glob search for HTTP client classes
 classpath-surfer search symbol "Http*Client" --type class
@@ -142,6 +155,8 @@ classpath-surfer search pkg --dependency "com.google.code.gson:gson:*"
 classpath-surfer search pkg --classpath compile
 ```
 
+Package searches return an empty list when nothing matches. After a refresh, dependencies and packages with no remaining symbols disappear from the browser.
+
 ### AI agent / script integration
 
 ```bash
@@ -163,7 +178,7 @@ classpath-surfer search symbol ImmutableList | head
 | `show <fqn>` | Display source code for a symbol (focuses on the target symbol by default) |
 | `index init` | Install Gradle init script, default config, and run initial refresh |
 | `index refresh` | Extract classpath via Gradle and build/update the symbol index (skips Gradle when fresh; use `--force` to override) |
-| `index status` | Show index stats (dependency count, symbol count, staleness, disk size) |
+| `index status` | Check the index format version, freshness, dependency and symbol counts, and disk usage |
 | `index clean` | Remove index data |
 | `--agentic` | Global flag: emit structured JSON output for AI agents and scripts |
 
@@ -203,7 +218,7 @@ cargo bench --bench refresh
 
 ```mermaid
 graph TD
-    A["Gradle project\n(gradlew)"] -- "init script injects\nclasspathSurferExport task" --> B["Classpath\nmanifest.json"]
+    A["Gradle project\n(gradlew)"] -- "init script injects\nclasspathSurferExport task" --> B["classpath-manifest.json"]
     B --> C1["JAR #1"]
     B --> C2["JAR #2"]
     B --> CN["JAR #N"]
@@ -216,11 +231,11 @@ graph TD
     D --> E3["status\n(staleness)"]
 ```
 
-1. **Extract** — A Gradle init script resolves `compileClasspath` and `runtimeClasspath` for every subproject, writing a per-module JSON manifest with each dependency's GAV coordinates and JAR paths (including source JARs when available).
+1. **Extract** — Gradle resolves `compileClasspath` and `runtimeClasspath` for JVM modules in the main build and builds included via `includeBuild`. Only module exports from the current run are merged into `classpath-manifest.json`.
 2. **Parse** — Each JAR is opened with the `cafebabe` crate. Every `.class` file is parsed to extract class names, methods, fields, descriptors, and access flags. For Kotlin classes, the `@kotlin.Metadata` annotation is decoded via protobuf (prost) to produce Kotlin-native signatures. The `SourceFile` attribute is used to detect the source language.
 3. **Index** — Extracted symbols are written into a Tantivy index with fields for FQN, simple name, camelCase-split tokens, kind, signature, and GAV.
-4. **Search** — Queries hit the Tantivy index. Results are ranked by relevance and returned as a table or JSON.
-5. **Staleness** — On each search, the tool checks lockfile hashes and build-file mtimes against the snapshot taken at index time. If anything changed, it asks you to `index refresh`.
+4. **Search** — Tantivy applies the classpath filter before counting matches and selecting a page of results.
+5. **Staleness** — The CLI checks the index version first, then the root lockfile hash and build-file timestamps across participating projects. When inputs change, `index refresh` resolves dependencies again and updates the index incrementally.
 
 ## Claude Code Integration
 
@@ -244,7 +259,7 @@ This lets Claude Code discover and read dependency APIs without you having to lo
 
 ## Configuration
 
-`classpath-surfer index init` writes `.classpath-surfer/config.json`:
+`classpath-surfer index init` creates `.classpath-surfer/config.json` if it is missing. Existing settings are preserved.
 
 ```json
 {

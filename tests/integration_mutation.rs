@@ -136,3 +136,60 @@ fn clean_idempotent() {
     cli::clean::run(&project_dir).expect("first clean should succeed");
     cli::clean::run(&project_dir).expect("second clean should succeed (idempotent)");
 }
+
+#[test]
+fn index_version_mismatch_forces_one_full_rebuild() {
+    use classpath_surfer::error::CliError;
+    use classpath_surfer::index::compat::INDEX_VERSION;
+
+    let java_home = require_jdk!("21");
+    let (_temp, project) = common::fresh_project("8.14");
+    // Keep the dependency graph identical throughout each migration.
+    std::fs::write(project.join("settings.gradle"), "include ':lib'\n").unwrap();
+    let configs = common::default_configurations();
+    let refresh = || {
+        cli::refresh::run_with_java_home(&project, &configs, false, Some(&java_home), 300).unwrap()
+    };
+    let initial = refresh();
+    assert!(initial.symbols_indexed > 0);
+    let marker = project.join(".classpath-surfer/index/version");
+    for stored in [None, Some(INDEX_VERSION - 1)] {
+        match stored {
+            None => std::fs::remove_file(&marker).unwrap(),
+            Some(v) => std::fs::write(&marker, v.to_string()).unwrap(),
+        }
+        let status = cli::status::run(&project).unwrap();
+        assert!(status.has_index && status.is_stale);
+        assert_eq!(status.index_version, stored);
+        assert_eq!(status.required_index_version, INDEX_VERSION);
+        assert!(staleness::is_stale(&project).unwrap());
+        for error in [
+            cli::require_index(&project),
+            cli::require_manifest(&project),
+        ] {
+            let err = error.unwrap_err().downcast::<CliError>().unwrap();
+            assert_eq!(err.error_code, "INDEX_OUTDATED");
+            assert_eq!(
+                err.suggested_command.as_deref(),
+                Some("classpath-surfer index refresh")
+            );
+        }
+        if stored.is_none() {
+            // A failed export must not mark the legacy index as current.
+            let bad_home = project.join("missing-jdk");
+            assert!(
+                cli::refresh::run_with_java_home(&project, &configs, false, Some(&bad_home), 30)
+                    .is_err()
+            );
+            assert!(!marker.exists());
+        }
+        let rebuilt = refresh();
+        assert_eq!(rebuilt.mode, "full");
+        assert_eq!(rebuilt.symbols_indexed, initial.symbols_indexed);
+        let status = cli::status::run(&project).unwrap();
+        assert_eq!(status.index_version, Some(INDEX_VERSION));
+        assert_eq!(status.indexed_symbols, Some(initial.symbols_indexed));
+        assert!(!status.is_stale);
+        assert_eq!(refresh().mode, "up_to_date");
+    }
+}

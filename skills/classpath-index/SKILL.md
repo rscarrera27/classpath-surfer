@@ -18,4 +18,6 @@ Determine the action from "$ARGUMENTS" (default: `refresh`):
   3. Compare the two: if the major.minor versions differ, report the mismatch and suggest updating the CLI (`cargo install classpath-surfer`) or the plugin (`/plugin install classpath-surfer`).
   4. If they match, report that versions are compatible.
 
+Check the index format separately from CLI/plugin compatibility. When `has_index` is true, compare `index_version` with `required_index_version`. A missing or different version requires one full rebuild with `classpath-surfer index refresh`. The same command handles `INDEX_OUTDATED` and `INDEX_STALE`. Reserve `--force` for explicit full rebuilds.
+
 After the action completes, run `classpath-surfer index status --agentic` (unless the action was `clean` or `diagnose`) and report the result to the user.

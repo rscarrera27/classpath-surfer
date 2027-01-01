@@ -62,6 +62,8 @@ classpath-surfer follows a pipeline architecture:
 
 If you modify the Tantivy index schema in `src/index/schema.rs`, you **must** update the reader (`src/index/reader.rs`), writer (`src/index/writer.rs`), and the `REQUIRED_FIELDS` constant in `src/index/compat.rs` to stay in sync.
 
+Increment the integer `INDEX_VERSION` in `src/index/compat.rs` when schema, symbol extraction or classpath changes require rebuilding existing documents. Keep it unchanged for compatible releases. Verify the migration with `index_version_mismatch_forces_one_full_rebuild`.
+
 ## Code Style
 
 - **Rust edition 2024**, MSRV 1.94

@@ -62,6 +62,8 @@ classpath-surfer는 파이프라인 아키텍처를 따릅니다:
 
 `src/index/schema.rs`의 Tantivy 인덱스 스키마를 수정하는 경우, **반드시** reader(`src/index/reader.rs`), writer(`src/index/writer.rs`), 그리고 `src/index/compat.rs`의 `REQUIRED_FIELDS` 상수를 함께 업데이트해야 합니다.
 
+기존 문서를 다시 만들어야 하는 스키마, 심볼 추출 방식, 클래스패스 수집 방식 변경 시 `src/index/compat.rs`의 정수 `INDEX_VERSION`을 1 올립니다. 호환되는 릴리스에서는 값을 유지합니다. [인덱싱 문서](docs/indexing.md)의 갱신 조건과 `index_version_mismatch_forces_one_full_rebuild` 테스트를 함께 확인하세요.
+
 ## 코드 스타일
 
 - **Rust edition 2024**, MSRV 1.94

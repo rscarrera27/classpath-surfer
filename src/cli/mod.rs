@@ -66,7 +66,20 @@ pub fn require_manifest(project_dir: &Path) -> Result<()> {
 }
 
 fn check_staleness(project_dir: &Path) -> Result<()> {
-    if staleness::is_stale(project_dir)? {
+    use crate::index::compat;
+    let version = compat::stored_version(&project_dir.join(".classpath-surfer/index"))?;
+    if version != Some(compat::INDEX_VERSION) {
+        return Err(CliError::resource_not_found(
+            "INDEX_OUTDATED",
+            format!(
+                "Index version {} is required. Run `classpath-surfer index refresh` to rebuild.",
+                compat::INDEX_VERSION
+            ),
+        )
+        .with_suggested_command("classpath-surfer index refresh")
+        .into());
+    }
+    if staleness::dependencies_changed(project_dir)? {
         return Err(CliError::resource_not_found(
             "INDEX_STALE",
             "Index is stale. Dependencies have changed since last indexing.\n\

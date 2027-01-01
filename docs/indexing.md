@@ -2,6 +2,12 @@
 
 > Living document — 인덱싱 관련 코드 변경 시 함께 업데이트할 것.
 
+## 클래스패스 수집
+
+`index init`은 기존 설정을 보존하고 첫 갱신을 실행합니다. Gradle 내보내기가 실패하면 오류로 종료합니다. `index refresh`는 `.classpath-surfer/init-script.gradle`을 생성하고 해당 Gradle 호출에만 설정 캐시와 프로젝트 격리 해제를 적용합니다.
+
+루트 태스크는 JVM 하위 프로젝트와 `includeBuild`로 연결된 빌드의 내보내기 태스크를 실행합니다. 각 모듈은 실행별 임시 디렉터리에 고유한 파일을 작성합니다. 같은 이름의 모듈도 서로 덮어쓰지 않으며 이전 실행의 결과가 섞이지 않습니다. Gradle이 보고한 프로젝트 경로를 사용해 빌드 파일의 수정 시각을 기록합니다.
+
 ## 전체 흐름
 
 ```
@@ -48,7 +54,7 @@ Key: ("kotlinx.coroutines", "CoroutineScope.kt") → match
 
 **충돌 처리**: 같은 (package, filename) 쌍이 여러 경로에 있으면 `jvmMain/` 우선.
 
-### SymbolDoc (`src/model.rs`)
+### SymbolDoc (`src/model/mod.rs`)
 
 ```rust
 struct SymbolDoc {
@@ -93,7 +99,7 @@ struct SymbolDoc {
 | `index/writer.rs` | `index_dependency()`: SourceTable 구축 + 심볼 추출 + 인덱싱 통합 |
 | `index/writer.rs` | `add_symbol_doc()`: SymbolDoc → Tantivy document 변환 |
 | `index/schema.rs` | `build_schema()`: Tantivy 필드 정의 |
-| `index/compat.rs` | `REQUIRED_FIELDS`: 스키마 호환성 검증용 필수 필드 상수 |
+| `index/compat.rs` | `INDEX_VERSION` 정수와 저장된 버전 비교, `REQUIRED_FIELDS` 필수 필드 목록 |
 
 ## package 선언 파싱 (`extract_package_declaration`)
 
@@ -103,6 +109,19 @@ struct SymbolDoc {
 - 빈 줄, `//`, `@` 줄은 건너뜀
 - `package ` 발견 시 세미콜론 제거 후 반환
 - `import`, `class` 등 코드 시작 줄 도달 시 빈 문자열 반환
+
+## 갱신 방식 결정
+
+인덱스 버전은 CLI 릴리스와 독립적인 정수이며 초기값은 `1`입니다. `.classpath-surfer/index/version`에 기록하므로 `index clean` 시 인덱스와 함께 삭제됩니다.
+
+| 조건 | `index refresh` 동작 |
+|---|---|
+| 버전 없음, 형식 오류, 버전 불일치, 인덱스나 인덱싱 매니페스트 없음 | 의존성 목록이 같아도 전체 재빌드 |
+| 필수 필드 누락 또는 `--force` 지정 | 전체 재빌드 |
+| 버전과 스키마가 호환되고 루트 잠금 파일 및 빌드 파일에 변경 없음 | Gradle 호출 생략, `up_to_date` 반환 |
+| 버전과 스키마가 호환되지만 입력 변경 감지 | Gradle 실행 후 GAV 차이 비교 |
+
+0.7.0 이전의 인덱스에는 버전이 없습니다. 검색이나 소스 조회에서 `INDEX_OUTDATED`가 발생하면 `classpath-surfer index refresh`를 실행합니다. 의존성 입력만 바뀐 경우에는 `INDEX_STALE`이 반환됩니다. 두 경우 모두 종료 코드는 `3`입니다. 갱신 시 인덱스 커밋, 매니페스트 및 변경 감지 정보 저장을 마친 뒤 버전을 기록합니다.
 
 ## 증분 인덱싱
 

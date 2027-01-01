@@ -149,7 +149,17 @@ pub fn status(output: &StatusOutput) {
     println!("  with source JARs: {}", output.with_source_jars);
     println!("  without source JARs: {}", output.without_source_jars);
 
-    if let Some(count) = output.indexed_symbols {
+    if output.has_index && output.index_version != Some(output.required_index_version) {
+        let stored = output
+            .index_version
+            .map_or_else(|| "unknown".to_string(), |v| v.to_string());
+        println!(
+            "Index version: {stored} (required: {})",
+            output.required_index_version
+        );
+        println!("Run `classpath-surfer index refresh` to rebuild.");
+    } else if let Some(count) = output.indexed_symbols {
+        println!("Index version: {}", output.required_index_version);
         println!("Indexed symbols: {count}");
     } else {
         println!("Index: not built");

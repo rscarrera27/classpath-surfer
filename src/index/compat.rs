@@ -1,4 +1,28 @@
-//! Index schema compatibility checking.
+//! Index format and schema compatibility.
+
+use std::path::Path;
+
+/// Increment when existing documents or exported classpaths must be rebuilt.
+/// Independent of the package version. Releases before versioning have no marker.
+pub const INDEX_VERSION: u32 = 1;
+
+/// Missing or invalid markers require a full rebuild.
+pub(crate) fn stored_version(index_dir: &Path) -> std::io::Result<Option<u32>> {
+    if !index_dir.join("meta.json").try_exists()? {
+        return Ok(None);
+    }
+    match std::fs::read(index_dir.join("version")) {
+        Ok(bytes) => Ok(std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn record_version(index_dir: &Path) -> std::io::Result<()> {
+    std::fs::write(index_dir.join("version"), INDEX_VERSION.to_string())
+}
 
 /// Required field names for schema compatibility validation.
 ///

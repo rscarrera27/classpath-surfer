@@ -119,6 +119,11 @@ fn agentic_status_json_output() {
         serde_json::from_slice(&output.stdout).expect("status should produce valid JSON");
     assert!(json["initialized"].as_bool().unwrap());
     assert!(json["has_index"].as_bool().unwrap());
+    assert_eq!(
+        json["index_version"],
+        classpath_surfer::index::compat::INDEX_VERSION
+    );
+    assert_eq!(json["required_index_version"], json["index_version"]);
     assert!(json["dependency_count"].as_u64().unwrap() > 0);
 }
 
