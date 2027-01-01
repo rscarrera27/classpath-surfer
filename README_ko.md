@@ -2,42 +2,43 @@
 
 # classpath-surfer
 
-**Gradle Java/Kotlin 프로젝트를 위한 고속 의존성 심볼 검색**
+**코딩 에이전트를 위한 classpath 정확도를 갖춘 의존성 심볼 검색**
 
 [![CI](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml/badge.svg)](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org/)
 
-해석된 classpath에 포함된 모든 클래스, 메서드, 필드를 인덱싱하고,<br>
-CLI나 [Claude Code](https://claude.ai/claude-code)에서 즉시 검색할 수 있습니다.
+해석된 Gradle classpath의 클래스, 메서드, 필드를 인덱싱하고,<br>
+에이전트 중심 CLI나 [Claude Code](https://claude.ai/claude-code)에서 심볼과 소스 코드를 조회할 수 있습니다.
 
 [English](README.md) | [한국어](README_ko.md)
-
-<!-- TODO: 데모 GIF 추가 — asciinema + agg로 TUI 검색 + show 녹화 -->
 
 </div>
 
 > [!WARNING]
-> 이 프로젝트는 **알파** 단계입니다. API, CLI 플래그, 인덱스 포맷, 설정 스키마가 예고 없이 호환성이 깨지는 방식으로 변경될 수 있습니다. 사용에 유의하시고, 버그 리포트와 피드백은 언제든 환영합니다!
+> 이 프로젝트는 **알파** 단계입니다. API, CLI 플래그, 인덱스 포맷, 설정 스키마가 하위 호환성 없이 변경될 수 있습니다. 버그 리포트와 피드백은 언제든 환영합니다.
 
 ---
 
 ## 왜 필요한가요?
 
-코딩 에이전트(Claude Code 등)가 Gradle Java/Kotlin 프로젝트에서 외부 라이브러리 심볼을 탐색할 때, `~/.gradle/caches/`를 무차별 탐색하거나, 실제 classpath와 무관한 아티팩트에 접근하거나, source JAR이 있는데도 디컴파일을 시도하는 등 비효율적인 행동을 반복합니다. 게다가 이 과정을 매번 처음부터 추론해야 합니다.
+Gradle Java/Kotlin 프로젝트에서 작업하는 코딩 에이전트는 `~/.gradle/caches/`를 무차별 탐색하거나, 프로젝트의 실제 classpath에 없는 아티팩트를 읽거나, source JAR가 있는데도 클래스를 디컴파일하는 경우가 많습니다. 멀티 프로젝트 빌드에서는 같은 라이브러리가 프로젝트마다 다른 버전으로 해석될 수도 있습니다.
 
-**classpath-surfer**는 해석된 classpath의 모든 심볼을 [Tantivy](https://github.com/quickwit-oss/tantivy) 기반 로컬 전문 검색 인덱스로 만들어 이 문제를 해결합니다. 에이전트와 사람 모두 심볼 검색과 소스 코드 열람을 즉시 수행할 수 있습니다.
+**classpath-surfer**는 해석된 classpath의 JAR에서 [Tantivy](https://github.com/quickwit-oss/tantivy) 기반 로컬 인덱스를 만듭니다. Gradle 프로젝트와 configuration의 각 조합을 정확히 기록하므로, 에이전트가 특정 프로젝트에서 실제로 사용하는 버전을 검색하고 읽을 수 있습니다.
+
+**0.10.0**은 코딩 에이전트와 자동화만을 위해 설계되었습니다. 네 개의 커맨드, 기본 텍스트 출력, `--json`을 통한 구조화 JSON 출력을 제공합니다.
 
 ## 주요 기능
 
 | | 기능 | 설명 |
 |---|------|------|
-| :mag: | **심볼 검색** | 자동 FQN 감지, CamelCase 토큰 분리, 접두사 매칭을 지원하는 스마트 검색 — 종류, 의존성, 접근 수준, classpath별 필터링 |
-| :zap: | **고속 인덱싱** | Gradle 프로젝트의 classpath를 자동 추출하여 rayon 병렬 JAR 파싱으로 수초 내 전체 인덱싱, GAV 단위 diff로 변경분만 증분 갱신 |
-| :globe_with_meridians: | **코틀린 시그니처** | `@kotlin.Metadata` protobuf 디코딩으로 `suspend fun`, `data class` 등 코틀린 네이티브 시그니처 제공 |
-| :package: | **JVM 언어 범용** | Java, Kotlin, Scala, Groovy, Clojure — 어떤 JVM 언어로 작성된 의존성이든 심볼 검색 가능 |
-| :page_facing_up: | **소스 코드 조회** | 심볼에 자동 포커싱하여 전후 컨텍스트 표시; source JAR이 있으면 원본 소스, 없으면 CFR/Vineflower로 온디맨드 디컴파일 — Kotlin은 원본 `.kt` 소스와 디컴파일된 Java 뷰 함께 제공 |
-| :robot: | **AI 에이전트 연동** | 모든 AI 에이전트를 위한 `--agentic` JSON 출력과 분류된 exit code; Claude Code 플러그인으로 스킬 추가 가능 |
+| :mag: | **심볼 검색** | 이름, FQN, glob으로 심볼을 찾고 종류, 의존성, 접근 수준, 정확한 classpath로 필터링 |
+| :dart: | **classpath에 맞는 정확한 버전** | 빌드 전체의 `compile`/`runtime` 레이블 대신 `:app:runtimeClasspath` 같은 Gradle 프로젝트 경로와 configuration 조합 선택 |
+| :zap: | **안전한 동기화** | `sync` 하나로 최초 설정, 증분 업데이트, 최신 상태 no-op 확인, 명시적 전체 리빌드 수행 |
+| :globe_with_meridians: | **코틀린 시그니처** | `@kotlin.Metadata` protobuf 디코딩으로 `suspend fun`, `data class` 같은 코틀린 네이티브 시그니처 제공 |
+| :package: | **JVM 언어 범용** | Java, Kotlin, Scala, Groovy, Clojure 등 JVM 언어로 작성된 의존성의 심볼 조회 |
+| :page_facing_up: | **제한된 소스 조회** | source JAR를 우선 사용하고 없으면 CFR/Vineflower로 디컴파일하며, 클래스와 멤버 출력을 기본적으로 제한 |
+| :robot: | **에이전트 중심 출력** | 안정적인 순서의 파이프 친화적 텍스트, 데이터 stdout/진단 stderr 분리, 선택적 JSON과 분류된 exit code 제공 |
 
 ## 빠른 시작
 
@@ -50,203 +51,210 @@ CLI나 [Claude Code](https://claude.ai/claude-code)에서 즉시 검색할 수 �
 brew install rscarrera27/tap/classpath-surfer
 ```
 
-바이너리는 **`cpsurf`** 라는 단축 명령어로도 설치됩니다. `classpath-surfer` 대신 어디서든 사용할 수 있습니다:
+바이너리는 **`cpsurf`**라는 단축 명령어로도 설치되며 `classpath-surfer` 대신 사용할 수 있습니다:
 
 ```bash
-cpsurf search symbol ImmutableList   # classpath-surfer search symbol ImmutableList과 동일
+cpsurf find ImmutableList   # classpath-surfer find ImmutableList와 동일
 ```
 
-### 프로젝트 설정
+### 프로젝트 설정 및 업데이트
 
 ```bash
 cd your-gradle-project
-classpath-surfer index init      # 설정 파일, Gradle init script 설치 후 초기 refresh 실행
-
-# 인덱스가 정상적으로 생성되었는지 확인
-classpath-surfer index status
-# → 38 dependencies, 77,219 symbols indexed, 2.1 MB on disk
+classpath-surfer sync
 ```
 
-클래스패스를 추출하는 명령에서만 Gradle 설정 캐시와 프로젝트 격리(Isolated Projects)를 끕니다. 일반 빌드에는 기존 설정을 그대로 적용합니다. 초기화 스크립트는 `.classpath-surfer/`에 저장하며 추출할 때만 불러옵니다.
+`sync`는 최초 설정을 처리하고, 필요하면 Gradle init script와 기본 설정을 작성한 뒤 classpath를 해석하여 심볼 인덱스를 업데이트합니다. 모든 입력이 최신 상태면 no-op으로 동작하며 Gradle을 실행하지 않습니다.
 
-첫 추출이 실패하면 `index init`은 오류로 종료됩니다. Gradle 오류를 해결한 뒤 `classpath-surfer index refresh`로 다시 시도하세요.
+Gradle로 classpath를 해석하는 커맨드는 `sync`뿐입니다. `find`, `show`, `deps`는 Gradle을 자동 실행하지 않습니다. 인덱스가 없거나 오래되었으면 `classpath-surfer sync`를 실행하라는 오류를 반환합니다.
 
-### 기존 프로젝트에서 업그레이드하기
+클래스패스를 추출할 때만 Gradle 설정 캐시와 프로젝트 격리(Isolated Projects)를 끕니다. 일반 빌드에는 기존 설정을 그대로 적용합니다. init script는 `.classpath-surfer/`에 저장되며 추출할 때만 불러옵니다.
 
-**0.7.0 이전에 만든 모든 인덱스**에는 버전 정보가 없습니다. CLI를 업그레이드한 뒤 각 프로젝트의 루트에서 한 번 갱신하세요.
+Gradle 해석 실패는 `sync`가 기록하고 보고하며, 빈 classpath로 조용히 처리하지 않습니다. 해석에 실패한 classpath를 선택하면 오류가 발생합니다.
+
+### 0.10.0으로 업그레이드
+
+0.10.0에서는 CLI와 인덱스 포맷이 변경됩니다. 업그레이드한 뒤 각 프로젝트 루트에서 인덱스를 한 번 다시 빌드하세요:
 
 ```bash
-classpath-surfer index refresh
-classpath-surfer index status
+classpath-surfer sync --rebuild
 ```
 
-첫 갱신은 의존성이 그대로여도 전체 인덱스를 다시 만듭니다. `--force`나 `index clean`은 필요 없습니다. 갱신 후에는 `Index version: 1`과 `Stale: no`가 표시됩니다. 이후 앱을 업데이트해도 인덱스 버전이 같으면 기존 인덱스를 계속 사용합니다.
+의존성 입력이 그대로인 것 같아도 명시적으로 전체 리빌드가 필요하면 `sync --rebuild`를 사용하면 됩니다.
 
-`index status --agentic`에서 `index_version`은 저장된 정수 버전이며 버전 정보가 없으면 `null`입니다. `required_index_version`은 현재 CLI가 요구하는 버전입니다. 두 값이 다르면 검색과 소스 조회는 `INDEX_OUTDATED`를 반환합니다. `index refresh`를 실행한 뒤 원래 명령을 다시 실행하세요.
+## CLI
+
+```text
+classpath-surfer find [NAME]   [--classpath] [--dependency] [--kind] [--access] [--limit]
+classpath-surfer show <FQN>    [--classpath] [--dependency] [--lines <START:END>]
+classpath-surfer deps [NAME]   [--classpath] [--limit]
+classpath-surfer sync          [--rebuild]
+
+Global:                        [--project-dir] [--json]
+```
+
+| 커맨드 | 용도 |
+|--------|------|
+| `find` | 이름, FQN, glob으로 심볼 검색. `NAME`이 없으면 필터를 통과하는 심볼 나열 |
+| `show` | 정규화된 심볼 하나의 소스 코드 출력 |
+| `deps` | 의존성을 한 줄에 GAV 하나씩 나열. `NAME`은 부분 문자열 또는 glob으로 매칭 |
+| `sync` | classpath를 해석하고 인덱스를 업데이트하며, 최신 상태면 아무 작업도 하지 않음 |
+
+`--project-dir <PATH>`는 Gradle 프로젝트 디렉터리를 선택하고, `--json`은 구조화 JSON 출력을 선택합니다. 전역 옵션은 이 두 개뿐이며 모든 커맨드의 기본 출력은 텍스트입니다.
+
+### 정확한 classpath 선택
+
+classpath는 하나의 Gradle 프로젝트와 하나의 configuration에 속합니다. `--classpath`에 그 조합을 정확히 전달하세요:
+
+```bash
+classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath
+classpath-surfer deps httpclient --classpath :app:compileClasspath
+```
+
+값은 Gradle 자체와 같은 표기법으로 프로젝트 경로 뒤에 configuration 이름을 붙입니다. 정확한 classpath는 해당 프로젝트와 configuration에서 해석된 의존성 버전을 식별하므로, 다른 프로젝트 버전에 포함된 동명 클래스를 읽는 문제를 피할 수 있습니다.
+
+`--classpath`가 없으면 커맨드는 빌드에서 수집한 **모든 classpath**를 대상으로 합니다. 넓은 탐색에는 유용하지만 같은 FQN이 여러 의존성 버전에서 발견될 수 있습니다.
+
+알 수 없는 classpath를 지정하면 해당 프로젝트에서 유효한 classpath 목록과 함께 오류를 반환합니다. Gradle이 해석하지 못한 classpath도 빈 결과가 아니라 오류입니다.
 
 ### 심볼 찾기
 
 ```bash
-# "ImmutableList가 어떤 패키지에 있지?" — 이름만으로 검색
-classpath-surfer search symbol ImmutableList
+# 단순 이름으로 검색
+classpath-surfer find ImmutableList
 
-# "Immutable 뭔가가 있었는데…" — CamelCase 토큰 단위로 매칭
-# ImmutableList, ImmutableMap, ImmutableSet 등이 모두 검색됨
-classpath-surfer search symbol Immutable
+# CamelCase 토큰 매칭으로 ImmutableList, ImmutableMap, ImmutableSet 등 검색
+classpath-surfer find Immutable
 
-# "kotlinx-coroutines에서 코루틴 시작하는 함수가 뭐였지?"
-classpath-surfer search symbol launch --type method --dependency "org.jetbrains.kotlinx:*"
+# FQN 또는 FQN glob 검색
+classpath-surfer find com.google.common.collect.ImmutableList
+classpath-surfer find "com.google.common.collect.Immutable*"
 
-# "Guava에 어떤 심볼이 있는지 전부 보여줘"
-classpath-surfer search symbol --dependency "com.google.guava:guava:*"
+# 모든 필터를 AND로 결합
+classpath-surfer find launch --kind method --dependency "org.jetbrains.kotlinx:*"
+classpath-surfer find "Http*Client" --kind class --access public
 
-# "HTTP 클라이언트 관련 클래스 전부 보여줘"
-classpath-surfer search symbol "Http*Client" --type class
+# NAME 없이 의존성의 심볼 나열
+classpath-surfer find --dependency "com.google.guava:guava:*"
 
-# "compile에서만 보이는 어노테이션 찾기" (compile, runtime, testCompile, testRuntime, ...)
-classpath-surfer search symbol Annotation --type class --classpath compile
+# 에이전트 컨텍스트와 스크립트 입력 크기 제한
+classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath --kind class --limit 20
+```
 
-# FQN도 그대로 넣으면 자동 감지
-classpath-surfer search symbol com.google.common.collect.ImmutableList
+`--dependency`는 GAV 패턴, `--kind`는 심볼 종류, `--access`는 접근 수준으로 결과를 제한합니다. 지정한 모든 필터는 AND로 결합됩니다.
+
+텍스트 출력은 한 줄에 탭으로 구분된 결과 하나씩을 표시합니다. 열 순서는 **FQN**, **GAV**, **종류**, **시그니처**입니다. 처음 두 열은 `show`에 바로 전달할 수 있습니다:
+
+```bash
+classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath --kind class |
+  while IFS=$'\t' read -r fqn gav _; do
+    classpath-surfer show "$fqn" --dependency "$gav"
+  done
 ```
 
 ### 소스 코드 보기
 
 ```bash
-# 심볼 소스 보기 — 해당 심볼 전후 25줄에 자동 포커싱
+# 클래스: 선언부부터 최대 200줄
 classpath-surfer show com.google.common.collect.ImmutableList
+
+# 메서드나 필드: 멤버를 기준으로 앞뒤 각각 25줄
 classpath-surfer show com.google.common.collect.ImmutableList.of
 
-# 컨텍스트 넓히기 / 전체 파일 보기
-classpath-surfer show com.google.common.collect.ImmutableList --context 50
-classpath-surfer show com.google.common.collect.ImmutableList --full
+# 소스 파일의 범위를 명시적으로 조회
+classpath-surfer show com.google.common.collect.ImmutableList --lines 201:400
 
-# Kotlin 소스는 원본 .kt 파일로 표시 (suspend fun, data class 등)
-classpath-surfer show kotlinx.coroutines.CoroutineScope
+# 의존성 버전 하나와 정확한 classpath 하나로 조회 제한
+classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker \
+  --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.1.0 \
+  --classpath :app:runtimeClasspath
 ```
 
-Source JAR가 있으면 원본 소스를, 없으면 CFR/Vineflower로 자동 디컴파일합니다.
+`show`는 source JAR가 있으면 원본을 사용하고, 없으면 CFR(기본값) 또는 Vineflower로 디컴파일합니다. Kotlin 원본이 있으면 Kotlin 소스를 표시합니다.
 
-### 의존성 탐색
+`show`는 `--classpath`와 `--dependency`를 AND로 결합하며 후보를 임의로 선택하지 않습니다:
+
+- **일치 항목 하나:** 소스를 출력합니다.
+- **일치 항목 없음:** not-found 오류를 반환합니다.
+- **일치 항목 여러 개:** 각 후보에 대해 실행 가능한 커맨드가 포함된 모호성 오류를 반환합니다.
+
+예를 들어 빌드 전체를 조회하면 두 버전이 발견될 수 있습니다:
+
+```text
+error: 2 dependencies contain io.github.resilience4j.circuitbreaker.CircuitBreaker
+  classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.1.0
+  classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.2.0
+```
+
+원하는 GAV를 선택하거나 원래 쿼리에 정확한 `--classpath`를 추가한 뒤 해당 커맨드를 실행하세요.
+
+### 의존성 목록 보기
 
 ```bash
-# 인덱스된 의존성 목록 — 각 의존성의 심볼 수와 classpath 표시
-classpath-surfer search dep
+# 인덱싱된 모든 의존성을 한 줄에 GAV 하나씩 출력
+classpath-surfer deps
 
-# Netty 관련 의존성만 필터
-classpath-surfer search dep "io.netty:*"
+# 부분 문자열 매칭
+classpath-surfer deps httpclient
 
-# runtime에만 포함된 의존성 확인
-classpath-surfer search dep --classpath runtime
+# Glob 매칭
+classpath-surfer deps "io.netty:*"
+
+# 정확한 classpath 하나에 포함된 의존성만 출력
+classpath-surfer deps --classpath :app:runtimeClasspath --limit 50
 ```
 
-### 패키지 탐색
+### JSON 및 자동화
+
+텍스트보다 구조화된 출력이 편한 경우 전역 `--json` 플래그를 사용하세요:
 
 ```bash
-# 인덱스된 Java 패키지 목록 — 심볼 수 포함
-classpath-surfer search pkg
-
-# 패키지 패턴으로 필터
-classpath-surfer search pkg "com.google.*"
-
-# 특정 의존성의 패키지만 표시
-classpath-surfer search pkg --dependency "com.google.code.gson:gson:*"
-
-# classpath별 필터
-classpath-surfer search pkg --classpath compile
+classpath-surfer --json find CircuitBreaker --classpath :app:runtimeClasspath --limit 20
+classpath-surfer --json show com.google.common.collect.ImmutableList --lines 1:200
+classpath-surfer --project-dir /path/to/gradle-project deps guava
 ```
 
-패키지 검색 결과가 없으면 빈 목록을 반환합니다. 의존성을 제거하고 갱신하면 심볼이 남아 있지 않은 의존성과 패키지는 탐색 목록에서 사라집니다.
+stdout에는 데이터만 출력합니다. 진단 메시지, 일치 건수 요약, 출력 제한 안내는 stderr로 출력합니다. 결과 순서는 항상 같으며, 파이프가 일찍 닫혀도 broken-pipe 패닉이 발생하지 않습니다.
 
-### AI 에이전트 / 스크립트 연동
-
-```bash
-# 모든 커맨드에 --agentic을 붙이면 구조화 JSON 출력
-classpath-surfer search symbol ImmutableList --agentic
-classpath-surfer show com.google.common.collect.ImmutableList --agentic
-
-# 비-TTY에서는 자동으로 Plain 텍스트 출력 (파이프 친화적)
-classpath-surfer search symbol ImmutableList | head
-```
-
-## 커맨드
-
-| 커맨드 | 설명 |
-|--------|------|
-| `search symbol <query>` | 인덱스에서 심볼 검색 |
-| `search dep [pattern]` | 인덱스된 의존성 목록과 심볼 수 표시 |
-| `search pkg [pattern]` | 인덱스된 Java 패키지 목록 표시 |
-| `show <fqn>` | 특정 심볼의 소스 코드 표시 (기본적으로 대상 심볼에 포커싱) |
-| `index init` | Gradle init script, 기본 설정 후 초기 refresh 실행 |
-| `index refresh` | Gradle로 classpath 추출 후 심볼 인덱스 빌드/업데이트 (인덱스 최신 시 Gradle 생략; `--force`로 강제) |
-| `index status` | 인덱스 버전, 갱신 필요 여부, 의존성 수, 심볼 수, 디스크 사용량 확인 |
-| `index clean` | 인덱스 데이터 삭제 |
-| `--agentic` | 글로벌 플래그: AI 에이전트 및 스크립트용 구조화 JSON 출력 |
-
-## 성능
-
-Macbook Pro 2023(M2 Pro, 32GB)에서 42개 의존성 프로젝트(156,116 심볼 — Guava, Spring Core, Ktor, kotlinx-coroutines, OkHttp 등 포함) 기준 벤치마크:
-
-### 검색 지연 시간
-
-| 쿼리 유형 | 지연 시간 |
-|----------|----------|
-| 단순 키워드 (`ImmutableList`) | **872 µs** |
-| FQN 정확 매칭 | **14 µs** |
-| Glob (`Immutable*`) | **476 µs** |
-| 타입 필터 적용 | **848 µs** |
-| 의존성 필터 적용 | **873 µs** |
-
-### 인덱싱 속도
-
-| 작업 | 소요 시간 |
-|------|----------|
-| 전체 refresh (42개 의존성, 156K 심볼) | **1.88 s** |
-| 증분 refresh (1개 의존성 제거) | **638 ms** |
-| No-op refresh (변경 없음) | **177 µs** |
-
-<details>
-<summary>벤치마크 재현 방법</summary>
-
-```bash
-cargo bench --bench search
-cargo bench --bench refresh
-```
-
-</details>
+| Exit code | 의미 |
+|-----------|------|
+| 0 | 성공. `find`와 `deps`는 결과가 없어도 0 반환 |
+| 1 | 일반 실패 |
+| 2 | 잘못된 인자 같은 사용법 오류 |
+| 3 | 리소스 없음. 인덱스가 없거나 오래된 경우와 `show` 심볼이 없는 경우 포함 |
 
 ## 동작 원리
 
 ```mermaid
 graph TD
-    A["Gradle 프로젝트\n(gradlew)"] -- "init script가\nclasspathSurferExport 태스크 주입" --> B["classpath-manifest.json"]
-    B --> C1["JAR #1"]
-    B --> C2["JAR #2"]
-    B --> CN["JAR #N"]
-    C1 -- "cafebabe .class\n+ Kotlin 메타데이터" --> D
-    C2 -- "심볼 추출" --> D
-    CN --> D
-    D["Tantivy 전문 검색 인덱스\nFQN · 이름 · camelCase 토큰"]
-    D --> E1["search\n(TUI / Plain / JSON)"]
-    D --> E2["show\n(소스 코드)"]
-    D --> E3["status\n(변경 감지)"]
+    A["sync\nGradle init script"] --> B[".classpath-surfer/manifest.json"]
+    B --> B1["artifacts: JAR + source JAR"]
+    B --> B2["classpaths: 정확한 프로젝트/configuration"]
+    B --> B3["failures: 해석 오류"]
+    B1 --> C["cafebabe .class 파싱\n+ Kotlin 메타데이터"]
+    C --> D["Tantivy 심볼 인덱스\nFQN · 이름 · 종류 · 시그니처 · JAR"]
+    B2 --> E["classpath 인식 필터링"]
+    D --> E
+    E --> F1["find / deps"]
+    E --> F2["show\nsource JAR 또는 디컴파일러"]
 ```
 
-1. **추출** — 기본 빌드와 `includeBuild`로 포함한 빌드의 JVM 모듈에서 `compileClasspath`와 `runtimeClasspath`를 수집합니다. 이번 실행에서 생성된 모듈별 결과만 `classpath-manifest.json`에 병합합니다.
-2. **파싱** — `cafebabe` 크레이트로 각 JAR을 열어 모든 `.class` 파일에서 클래스명, 메서드, 필드, 디스크립터, 접근 플래그를 추출합니다. Kotlin 클래스의 경우 `@kotlin.Metadata` 어노테이션을 protobuf(prost)로 디코딩하여 Kotlin 네이티브 시그니처를 생성합니다. `SourceFile` 속성으로 소스 언어를 판별합니다.
-3. **인덱싱** — 추출된 심볼을 FQN, 단순 이름, camelCase 분리 토큰, 종류, 시그니처, GAV 필드와 함께 Tantivy 인덱스에 기록합니다.
-4. **검색** — 전체 일치 건수를 계산하고 결과를 페이지로 나누기 전에 클래스패스 필터를 적용합니다.
-5. **변경 감지** — 인덱스 버전을 먼저 확인합니다. 버전이 같으면 루트 잠금 파일 해시와 참여 프로젝트의 빌드 파일 수정 시각을 확인합니다. 입력이 바뀌면 `index refresh`가 의존성 목록을 다시 수집해 증분 갱신합니다.
+1. **해석** — `sync`가 기본 빌드와 included build의 JVM 모듈에서 설정한 Gradle configuration을 수집합니다. `ArtifactResolutionQuery`로 정확한 의존성 버전의 source JAR를 요청합니다.
+2. **기록** — 매니페스트는 각 아티팩트를 한 번씩 나열하고, 정확한 프로젝트/configuration classpath마다 순서가 유지된 JAR 목록을 연결합니다. 해석 실패도 명시적으로 기록합니다.
+3. **파싱 및 인덱싱** — 고유한 각 JAR에서 클래스명, 메서드, 필드, 디스크립터, 접근 플래그, Kotlin 메타데이터를 추출합니다. 심볼은 자신의 JAR를 참조하고 classpath 소속 정보는 매니페스트에 둡니다.
+4. **조회** — `--classpath`가 있으면 해당 프로젝트/configuration의 JAR 목록을 먼저 선택한 뒤 심볼을 필터링합니다. 없으면 수집한 모든 classpath를 조회합니다.
+5. **안전한 갱신** — 변경 감지에는 lockfile, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 포함합니다. 업데이트는 GAV만이 아니라 JAR로 아티팩트를 식별하고, JAR를 다시 인덱싱하기 전에 기존 심볼을 삭제하며, 인덱스를 커밋한 뒤에만 매니페스트를 교체합니다.
 
 ## Claude Code 통합
 
-classpath-surfer는 CLI 커맨드와 1:1로 대응하는 세 개의 [Claude Code 플러그인](https://claude.ai/claude-code) 스킬을 제공합니다:
+classpath-surfer는 네 커맨드를 모두 다루는 `/classpath-surfer` 스킬 하나를 포함한 [Claude Code 플러그인](https://claude.ai/claude-code)을 제공합니다:
 
-| 스킬 | 용도 |
-|------|------|
-| `/search-classpath <query>` | 심볼, 의존성, 패키지 검색 |
-| `/show-classpath-source <fqn>` | 정규화된 이름으로 소스 코드 표시 |
-| `/classpath-index [action]` | 심볼 인덱스 관리 (init, refresh, status, clean) |
+```text
+/classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath
+/classpath-surfer show com.google.common.collect.ImmutableList --lines 1:200
+/classpath-surfer deps guava
+/classpath-surfer sync
+```
 
 ### 플러그인 설치
 
@@ -256,11 +264,11 @@ classpath-surfer는 CLI 커맨드와 1:1로 대응하는 세 개의 [Claude Code
 /plugin install classpath-surfer
 ```
 
-Claude Code가 외부 의존성 API를 직접 탐색하고 읽을 수 있게 해줍니다.
+스킬은 Claude Code가 정확한 classpath를 선택하고, 출력 크기를 제한하고, 버전 모호성을 해소하며, 동기화를 요청하지 않은 작업에서 Gradle을 실행하지 않도록 안내합니다.
 
 ## 설정
 
-`classpath-surfer index init`을 실행하면 `.classpath-surfer/config.json`이 없을 때만 아래 기본값으로 생성합니다. 기존 설정은 유지합니다.
+`sync`는 `.classpath-surfer/config.json`이 없을 때만 생성하며 기존 설정을 보존합니다:
 
 ```json
 {
@@ -276,11 +284,11 @@ Claude Code가 외부 의존성 API를 직접 탐색하고 읽을 수 있게 해
 |------|------|
 | `decompiler` | `"cfr"` 또는 `"vineflower"` |
 | `decompiler_jar` | 디컴파일러 JAR 경로. 미설정 시 `CFR_JAR` 또는 `VINEFLOWER_JAR` 환경 변수 사용 |
-| `configurations` | 해석할 Gradle 설정 |
-| `no_decompile` | `false` (기본값). `true`이면 source JAR이 없을 때 디컴파일 대신 실패 |
-| `gradle_timeout` | Gradle 실행 타임아웃 (초 단위). 기본값: 300 (5분). `--timeout` 플래그로도 설정 가능 |
+| `configurations` | 프로젝트마다 수집할 Gradle configuration 이름 |
+| `no_decompile` | 기본값 `false`. `true`이면 source JAR가 없을 때 디컴파일 대신 실패 |
+| `gradle_timeout` | Gradle 실행 타임아웃(초). 기본값: 300(5분) |
 
-CLI 플래그(`--decompiler`, `--configurations`, `--no-decompile`)가 설정 파일 값을 오버라이드합니다.
+디컴파일러, 소스 대체 동작, 수집할 configuration, Gradle 타임아웃은 커맨드별 CLI 플래그가 아니라 이 JSON 파일로 설정합니다.
 
 ## 요구사항
 
@@ -291,13 +299,13 @@ CLI 플래그(`--decompiler`, `--configurations`, `--no-decompile`)가 설정 �
 
 | Gradle | 테스트한 JDK | 검증 대상 |
 |---|---|---|
-| 7.0 | 11 | 복합 빌드와 증분 갱신 |
+| 7.0 | 11 | 복합 빌드와 증분 동기화 |
 | 7.6.4 | 17 | Java 및 Kotlin 의존성 |
-| 8.0 | 17 | 복합 빌드와 증분 갱신 |
+| 8.0 | 17 | 복합 빌드와 증분 동기화 |
 | 8.5, 8.14 | 17, 21 | Java 및 Kotlin 의존성 |
-| 8.14, 9.9.4 | 21 | 복합 빌드와 증분 갱신 |
+| 8.14, 9.9.4 | 21 | 복합 빌드와 증분 동기화 |
 
-[Spring Boot 4](https://docs.spring.io/spring-boot/system-requirements.html)는 Java 17 이상과 Gradle 8.14 이상인 8.x 또는 9.x가 필요합니다. 아래 조합에서는 Kotlin DSL에 Boot 플러그인과 의존성 BOM을 적용해 Spring MVC와 런타임 전용 H2 드라이버를 인덱싱합니다.
+[Spring Boot 4](https://docs.spring.io/spring-boot/system-requirements.html)는 Java 17 이상과 Gradle 8.x(8.14 이상) 또는 9.x가 필요합니다. 아래 조합에서는 Kotlin DSL에 Boot 플러그인과 의존성 BOM을 적용해 Spring MVC와 런타임 전용 H2 드라이버를 인덱싱합니다.
 
 | JDK | Gradle | Spring Boot |
 |---|---|---|

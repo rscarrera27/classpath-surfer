@@ -28,7 +28,6 @@ pub static INDEXED_JDK21: LazyLock<Option<IndexedProject>> = LazyLock::new(|| {
     let temp = tempfile::tempdir().ok()?;
     let project_dir = copy_fixture_project(temp.path());
     set_gradle_version(&project_dir, "8.14");
-    cli::init::install(&project_dir).unwrap();
     refresh_with_java_home(&project_dir, &java_home);
     Some(IndexedProject {
         _temp: temp,
@@ -171,14 +170,12 @@ pub fn set_gradle_version(project_dir: &Path, version: &str) {
 
 /// Run refresh with a specific JAVA_HOME (full mode).
 pub fn refresh_with_java_home(project_dir: &Path, java_home: &Path) {
-    let configs = default_configurations();
-    cli::refresh::run_with_java_home(project_dir, &configs, true, Some(java_home), 300)
-        .expect("refresh should succeed");
+    cli::sync::run_with_java_home(project_dir, true, Some(java_home)).expect("sync should succeed");
 }
 
 /// Load the classpath manifest from a project directory.
 pub fn read_manifest(project_dir: &Path) -> classpath_surfer::manifest::ClasspathManifest {
-    let path = project_dir.join(".classpath-surfer/classpath-manifest.json");
+    let path = project_dir.join(".classpath-surfer/manifest.json");
     let content = std::fs::read_to_string(&path).expect("manifest should exist after refresh");
     serde_json::from_str(&content).expect("manifest should be valid JSON")
 }
@@ -202,6 +199,5 @@ pub fn fresh_project(gradle_version: &str) -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let project_dir = copy_fixture_project(temp.path());
     set_gradle_version(&project_dir, gradle_version);
-    cli::init::install(&project_dir).unwrap();
     (temp, project_dir)
 }

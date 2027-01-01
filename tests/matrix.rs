@@ -1,6 +1,5 @@
 mod common;
 
-use classpath_surfer::cli;
 use classpath_surfer::index::reader::IndexReader;
 use classpath_surfer::model::{SearchQuery, SymbolKind};
 use common::require_jdk;
@@ -21,10 +20,7 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
     // Set the desired Gradle version
     common::set_gradle_version(&project_dir, gradle_version);
 
-    // Init
-    cli::init::install(&project_dir).expect("init should succeed");
-
-    // Refresh with specific JAVA_HOME
+    // Sync performs first-time setup with the selected JAVA_HOME.
     common::refresh_with_java_home(&project_dir, java_home);
 
     // Open the index and verify search results
@@ -76,7 +72,7 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
 
     // Verify manifest has source JAR info
     let manifest = common::read_manifest(&project_dir);
-    let deps = manifest.all_dependencies();
+    let deps = &manifest.artifacts;
     let has_source = deps.iter().any(|d| d.source_jar_path.is_some());
     assert!(
         has_source,
@@ -231,7 +227,7 @@ dependencies {
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    for args in [&["index", "init"][..], &["index", "refresh", "--force"]] {
+    for args in [&["sync"][..], &["sync", "--rebuild"]] {
         run(args);
         let reader = IndexReader::open(&project.join(".classpath-surfer/index")).unwrap();
         let find = |name: &str| {
@@ -247,9 +243,20 @@ dependencies {
             format!("org.springframework.boot:spring-boot:{boot}")
         );
         assert_eq!(application.source, "source_jar");
-        assert_eq!(application.classpaths, ["compile", "runtime"]);
+        let manifest = common::read_manifest(&project);
+        let in_classpath = |jar: &str, classpath: &str| {
+            manifest
+                .selected_artifacts(Some(classpath))
+                .unwrap()
+                .iter()
+                .any(|artifact| artifact.jar_key() == jar)
+        };
+        assert!(in_classpath(&application.jar, ":service:compileClasspath"));
+        assert!(in_classpath(&application.jar, ":service:runtimeClasspath"));
         find("org.springframework.web.servlet.DispatcherServlet");
-        assert_eq!(find("org.h2.Driver").classpaths, ["runtime"]);
+        let h2 = find("org.h2.Driver");
+        assert!(!in_classpath(&h2.jar, ":service:compileClasspath"));
+        assert!(in_classpath(&h2.jar, ":service:runtimeClasspath"));
     }
     assert_eq!(
         std::fs::read_to_string(project.join("gradle.properties")).unwrap(),
@@ -303,7 +310,7 @@ fn run_composite_test(java_home: &std::path::Path, gradle: &str) {
     .unwrap();
     let output = common::cli_cmd(&project_dir)
         .env("JAVA_HOME", java_home)
-        .args(["index", "init"])
+        .args(["sync"])
         .output()
         .unwrap();
     assert!(
@@ -324,18 +331,17 @@ fn run_composite_test(java_home: &std::path::Path, gradle: &str) {
     assert_eq!(lookup(), 1);
     assert!(!staleness::is_stale(&project_dir).unwrap());
     let manifest = common::read_manifest(&project_dir);
-    assert!(manifest.modules.iter().any(|m| m.module_path == ":lib"));
+    assert!(manifest.classpaths.contains_key(":lib:compileClasspath"));
     assert!(
         manifest
-            .modules
-            .iter()
-            .any(|m| m.module_path == ":tools:lib")
+            .classpaths
+            .contains_key(":tools:lib:compileClasspath")
     );
     assert!(
         manifest
-            .all_dependencies()
+            .artifacts
             .iter()
-            .any(|d| d.artifact == "gson")
+            .any(|artifact| artifact.gav.contains(":gson:"))
     );
     assert!(
         !project_dir
@@ -356,7 +362,7 @@ fn run_composite_test(java_home: &std::path::Path, gradle: &str) {
     assert!(staleness::is_stale(&project_dir).unwrap());
     let refresh = common::cli_cmd(&project_dir)
         .env("JAVA_HOME", java_home)
-        .args(["index", "refresh"])
+        .args(["sync"])
         .output()
         .unwrap();
     assert!(

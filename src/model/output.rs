@@ -1,49 +1,34 @@
-//! Structured output DTOs for CLI commands.
-//!
-//! Each command handler returns an `XxxOutput` struct that is serialized to JSON
-//! in agentic mode or rendered as plain text / TUI otherwise.
+//! Serializable command outputs and query parameters.
 
 use serde::Serialize;
 
 use super::{AccessLevel, SearchResult, SourceOrigin, SymbolKind};
+use crate::manifest::ResolutionFailure;
 
-/// Query parameters for symbol search.
-///
-/// Bundles all search options into a single struct to avoid long argument
-/// lists in [`crate::cli::search::run`] and [`crate::index::reader::IndexReader::search`].
-///
-/// Either `query` or `dependency` (or both) must be provided.  When `query`
-/// is `None` and `dependency` is set, all symbols for the matching
-/// dependencies are returned (sorted by kind then FQN).
-///
-/// The query string is interpreted automatically:
-/// - Glob characters (`*`, `?`) trigger glob matching on FQN (2+ dots) or
-///   simple name (otherwise).
-/// - Queries with 2+ dots are treated as exact FQN matches.
-/// - All other queries use smart token search with prefix matching.
+/// Symbol search filters. The CLI exposes all fields except `offset`, `jars`,
+/// and `package`; `jars` is derived from the selected manifest classpath.
 #[derive(Debug)]
 pub struct SearchQuery<'a> {
-    /// Symbol name, FQN, or glob pattern.  `None` to list all symbols
-    /// (requires `dependency` to be set).
+    /// Symbol name, exact FQN, or glob. `None` lists every symbol.
     pub query: Option<&'a str>,
-    /// Filter by symbol kind.  Empty slice = any (no filter).
+    /// Symbol kinds to include; empty means every kind.
     pub symbol_types: &'a [SymbolKind],
-    /// Maximum number of results.
+    /// Maximum number of returned rows.
     pub limit: usize,
-    /// Number of results to skip (for pagination).
+    /// Internal pagination offset retained for library callers and benchmarks.
     pub offset: usize,
-    /// Restrict to dependencies matching a GAV pattern (glob, e.g. `"com.google.*:guava:*"`).
+    /// GAV glob filter.
     pub dependency: Option<&'a str>,
-    /// Filter by access level.  Empty slice = all (no filter).
+    /// Visibility levels to include; empty means every level.
     pub access_levels: &'a [AccessLevel],
-    /// Filter results to a specific classpath (e.g. `"compile"`).
-    pub classpath: Option<&'a str>,
-    /// Filter results by Java package pattern (glob with `*`/`?` wildcards, e.g. `"com.google.common.*"`).
+    /// Exact JAR paths selected through the manifest.
+    pub jars: Option<&'a [String]>,
+    /// Internal package filter retained for library compatibility.
     pub package: Option<&'a str>,
 }
 
 impl<'a> SearchQuery<'a> {
-    /// Create a search query with default options.
+    /// Construct a query with a 20-row limit and no filters.
     pub fn simple(query: &'a str) -> Self {
         Self {
             query: Some(query),
@@ -52,12 +37,12 @@ impl<'a> SearchQuery<'a> {
             offset: 0,
             dependency: None,
             access_levels: &[],
-            classpath: None,
+            jars: None,
             package: None,
         }
     }
 
-    /// Create a search query filtered to specific symbol types.
+    /// Construct a query restricted to specific symbol kinds.
     pub fn with_types(query: &'a str, symbol_types: &'a [SymbolKind]) -> Self {
         Self {
             symbol_types,
@@ -66,197 +51,119 @@ impl<'a> SearchQuery<'a> {
     }
 }
 
-/// Structured output for the `search` command.
+/// Structured output for `find`.
 #[derive(Debug, Serialize)]
 pub struct SearchOutput {
-    /// The original query string (`None` when listing all symbols for a dependency).
+    /// Original symbol query.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
-    /// GAV pattern used to filter dependencies (`None` when searching all dependencies).
+    /// Dependency filter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dependency: Option<String>,
-    /// Package pattern used to filter results (`None` when no package filter was applied).
+    /// Exact classpath filter.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub package: Option<String>,
-    /// GAVs that matched the dependency pattern (`None` when no pattern was used).
+    pub classpath: Option<String>,
+    /// GAVs matched by the dependency glob.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched_gavs: Option<Vec<String>>,
-    /// Total number of matching documents (may exceed `results.len()` due to limit).
+    /// Total matches before limiting.
     pub total_matches: usize,
-    /// Offset used for this page of results.
-    pub offset: usize,
-    /// Limit used for this page of results.
+    /// Applied result limit.
     pub limit: usize,
-    /// Whether more results are available beyond this page.
+    /// Whether more matches are available.
     pub has_more: bool,
-    /// Matching symbols ranked by relevance.
+    /// Deterministically ordered symbol rows.
     pub results: Vec<SearchResult>,
 }
 
-/// Structured output for the `show` command.
+/// Structured output for `show`.
 #[derive(Debug, Serialize)]
 pub struct ShowOutput {
-    /// Fully qualified name of the displayed symbol.
+    /// Requested class or member FQN.
     pub fqn: String,
-    /// Maven GAV coordinates of the dependency containing this class.
+    /// Coordinates of the selected artifact.
     pub gav: String,
-    /// The symbol's simple name, if showing a member (method/field).
-    /// `None` when showing a full class.
+    /// Selected binary JAR.
+    pub jar: String,
+    /// Member name, or `None` for a class.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol_name: Option<String>,
-    /// Primary source view (source or decompiler).
+    /// Source view.
     pub primary: SourceView,
-    /// Optional secondary view (e.g. decompiler Java for Kotlin sources).
+    /// Optional secondary source view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secondary: Option<SourceView>,
 }
 
-/// Focus metadata for windowed source display.
-///
-/// Used internally by TUI (scroll) and plain renderer (line numbering).
-/// Not included in JSON output --- `source_path#L` fragment serves that role.
+/// Visible source range metadata, omitted from JSON.
 #[derive(Debug)]
 pub struct FocusInfo {
-    /// 1-based line number of the symbol definition in the original source.
+    /// Target declaration line in the original source.
     pub symbol_line: usize,
-    /// 1-based start line of the displayed window.
+    /// First visible 1-based line.
     pub start_line: usize,
-    /// 1-based end line of the displayed window (inclusive).
+    /// Last visible 1-based line, inclusive.
     pub end_line: usize,
-    /// Total number of lines in the original source file.
+    /// Total original source lines.
     pub total_lines: usize,
 }
 
-/// A single source-code view within [`ShowOutput`].
+/// A source-code view within [`ShowOutput`].
 #[derive(Debug, Serialize)]
 pub struct SourceView {
-    /// Source file content.
+    /// Visible source content.
     pub content: String,
-    /// Language identifier (`"java"`, `"kotlin"`, `"scala"`, `"groovy"`, `"clojure"`, or `"unknown"`).
+    /// Source language.
     pub language: String,
-    /// Source origin (source JAR with path, or decompiled).
+    /// Source origin metadata.
     #[serde(flatten)]
     pub source: SourceOrigin,
-    /// Number of lines in the source content.
+    /// Number of visible lines.
     pub line_count: usize,
-    /// Focus metadata --- used internally by TUI (scroll position) and plain
-    /// renderer (line numbering).  Not serialized to JSON; the `source_path`
-    /// `#L` fragment already encodes the visible range for external consumers.
+    /// Original source range used by the text renderer.
     #[serde(skip)]
     pub focus: Option<FocusInfo>,
 }
 
-/// Structured output for the `status` command.
+/// Structured output for `sync`.
 #[derive(Debug, Serialize)]
-pub struct StatusOutput {
-    /// Whether `.classpath-surfer/` directory exists.
-    pub initialized: bool,
-    /// Whether the Tantivy index directory exists.
-    pub has_index: bool,
-    /// Total number of resolved dependencies.
-    pub dependency_count: usize,
-    /// Dependencies that have a source JAR.
-    pub with_source_jars: usize,
-    /// Dependencies without a source JAR.
-    pub without_source_jars: usize,
-    /// Number of indexed symbols (if index exists).
-    pub indexed_symbols: Option<usize>,
-    /// Format stored on disk, absent for legacy or missing indexes.
-    pub index_version: Option<u32>,
-    /// Index format required by this binary.
-    pub required_index_version: u32,
-    /// Whether the index format or dependency inputs are stale.
-    pub is_stale: bool,
-    /// Human-readable index size on disk.
-    pub index_size: Option<String>,
-}
-
-/// Structured output for the `refresh` command.
-#[derive(Debug, Serialize)]
-pub struct RefreshOutput {
-    /// Refresh mode: `"full"`, `"incremental"`, or `"up_to_date"`.
+pub struct SyncOutput {
+    /// `full`, `incremental`, or `up_to_date`.
     pub mode: String,
-    /// Number of dependencies processed.
-    pub dependencies_processed: usize,
-    /// Total number of symbols indexed in this run.
+    /// Number of JARs indexed in this invocation.
+    pub artifacts_processed: usize,
+    /// Number of symbols added in this invocation.
     pub symbols_indexed: usize,
+    /// Gradle classpath resolution failures recorded in the new manifest.
+    pub failures: Vec<ResolutionFailure>,
 }
 
-/// Structured output for the `init` command.
-#[derive(Debug, Serialize)]
-pub struct InitOutput {
-    /// Descriptions of actions performed during initialization.
-    pub actions: Vec<String>,
-}
-
-/// Structured output for the `clean` command.
-#[derive(Debug, Serialize)]
-pub struct CleanOutput {
-    /// Descriptions of items that were removed.
-    pub items_removed: Vec<String>,
-}
-
-/// Structured output for the `pkgs` command.
-#[derive(Debug, Serialize)]
-pub struct PkgsOutput {
-    /// Glob query pattern applied (if any).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    /// GAV pattern used to restrict to specific dependencies.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dependency: Option<String>,
-    /// Classpath used to filter dependencies.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub classpath: Option<String>,
-    /// GAVs that matched the dependency pattern.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub matched_gavs: Option<Vec<String>>,
-    /// Total number of packages matching the filter.
-    pub total_count: usize,
-    /// Offset used for this page of results.
-    pub offset: usize,
-    /// Limit used for this page of results.
-    pub limit: usize,
-    /// Whether more results are available beyond this page.
-    pub has_more: bool,
-    /// Package entries with symbol counts.
-    pub packages: Vec<PkgInfo>,
-}
-
-/// A single package entry in [`PkgsOutput`].
-#[derive(Debug, Serialize)]
-pub struct PkgInfo {
-    /// Java package name (e.g. `com.google.common.collect`).
-    pub package: String,
-    /// Number of indexed symbols in this package.
-    pub symbol_count: usize,
-}
-
-/// Structured output for the `search dep` command.
+/// Structured output for `deps`.
 #[derive(Debug, Serialize)]
 pub struct DepsOutput {
-    /// Glob query pattern applied (if any).
+    /// Optional substring or glob query.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
-    /// Total number of dependencies matching the filter.
+    /// Exact classpath filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classpath: Option<String>,
+    /// Total matching artifacts before limiting.
     pub total_count: usize,
-    /// Offset used for this page of results.
-    pub offset: usize,
-    /// Limit used for this page of results.
+    /// Applied limit.
     pub limit: usize,
-    /// Whether more results are available beyond this page.
+    /// Whether more artifacts are available.
     pub has_more: bool,
-    /// Dependency entries with symbol counts.
+    /// Matching artifacts in stable GAV/JAR order.
     pub dependencies: Vec<DepInfo>,
 }
 
-/// A single dependency entry in [`DepsOutput`].
+/// A dependency artifact returned by `deps`.
 #[derive(Debug, Serialize)]
 pub struct DepInfo {
-    /// Maven GAV coordinates (`group:artifact:version`).
+    /// Maven coordinates or local artifact identifier.
     pub gav: String,
-    /// Number of indexed symbols in this dependency.
+    /// Binary JAR path, disambiguating classifiers and local files.
+    pub jar: String,
+    /// Number of indexed symbols from this JAR.
     pub symbol_count: usize,
-    /// Classpaths that include this dependency.
-    pub classpaths: Vec<String>,
 }

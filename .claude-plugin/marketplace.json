@@ -8,7 +8,7 @@
     {
       "name": "classpath-surfer",
       "source": "./",
-      "description": "Fast dependency symbol search for Gradle Java/Kotlin projects",
+      "description": "Agent-first, classpath-accurate dependency symbol search and source lookup for Gradle Java/Kotlin projects",
       "tags": ["jvm", "gradle", "java", "kotlin", "dependencies"]
     }
   ]

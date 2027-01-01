@@ -2,33 +2,70 @@
 
 > Living document — 인덱싱 관련 코드 변경 시 함께 업데이트할 것.
 
-## 클래스패스 수집
+## `sync` 생애주기
 
-`index init`은 기존 설정을 보존하고 첫 갱신을 실행합니다. Gradle 내보내기가 실패하면 오류로 종료합니다. `index refresh`는 `.classpath-surfer/init-script.gradle`을 생성하고 해당 Gradle 호출에만 설정 캐시와 프로젝트 격리 해제를 적용합니다.
+`sync`는 최초 설정과 이후 갱신을 모두 담당한다. `.classpath-surfer/config.json`이 없으면 기존 파일을 덮어쓰지 않고 기본 설정을 생성하며, `.classpath-surfer/init-script.gradle`을 준비한다. Gradle export 호출에서만 설정 캐시와 프로젝트 격리를 해제한다.
 
-루트 태스크는 JVM 하위 프로젝트와 `includeBuild`로 연결된 빌드의 내보내기 태스크를 실행합니다. 각 모듈은 실행별 임시 디렉터리에 고유한 파일을 작성합니다. 같은 이름의 모듈도 서로 덮어쓰지 않으며 이전 실행의 결과가 섞이지 않습니다. Gradle이 보고한 프로젝트 경로를 사용해 빌드 파일의 수정 시각을 기록합니다.
+인덱스와 모든 입력이 최신 상태면 Gradle을 호출하지 않고 no-op으로 끝난다. 입력이 변경되었으면 classpath를 다시 해석하고 변경된 아티팩트만 갱신한다. 명시적 전체 리빌드가 필요하면 `sync --rebuild`를 사용한다.
 
-## 전체 흐름
+`find`, `show`, `deps`는 Gradle을 실행하지 않는다. 인덱스가 없거나 오래되었거나 현재 CLI와 호환되지 않으면 `classpath-surfer sync`를 안내하는 오류를 반환한다.
 
-```
-DependencyInfo { jar_path, source_jar_path }
-  │
-  ├─ source_jar_path ──▶ build_source_table()
-  │                        각 .kt/.java 파일의 package 선언 파싱
-  │                        ──▶ SourceTable: (package, filename) → SourceEntry
-  │
-  └─ jar_path ──▶ process_class_files()
-                    │
-                    └─ 각 .class 파일:
-                        extract_symbols(bytes, gav) ──▶ Vec<SymbolDoc>
-                          │
-                          └─ (package, source_file_name)으로 SourceTable 조회
-                              → has_source / source_path 설정
-                        │
-                        add_symbol_doc() ──▶ Tantivy document
+## 정확한 classpath와 매니페스트
+
+classpath의 식별자는 Gradle 프로젝트 경로와 configuration 이름의 조합이다(예: `:app:runtimeClasspath`). 빌드 전체에서 합친 `compile`/`runtime` 레이블로 대체하지 않는다.
+
+```text
+.classpath-surfer/
+├── manifest.json
+└── index/
 ```
 
-## 핵심 데이터 구조
+`manifest.json`은 논리적으로 다음 정보를 가진다.
+
+```text
+artifacts:  [{ gav, jar, sourceJar }]
+classpaths: { ":app:runtimeClasspath": [3, 0, 17, ...] }  # classpath 순서 유지
+failures:   [{ classpath, cause }]
+```
+
+- **artifacts** — 각 JAR를 한 번만 기록하고 GAV, 바이너리 JAR, source JAR를 연결한다. classifier가 다르거나 test-fixtures처럼 GAV를 공유하는 JAR도 별도 파일로 보존한다.
+- **classpaths** — 정확한 프로젝트/configuration마다 아티팩트 목록을 Gradle classpath 순서대로 저장한다. `--classpath`는 이 목록으로 조회 범위를 제한한다.
+- **failures** — Gradle 해석 실패를 classpath 및 원인과 함께 기록하고 `sync`가 보고한다. 실패를 빈 classpath로 취급하지 않는다.
+
+아티팩트는 GAV만이 아니라 JAR 파일로 식별한다. 로컬 JAR는 파일 크기와 수정 시각도 비교하여 같은 경로의 내용이 바뀐 경우를 감지한다. 심볼 문서에는 classpath 목록을 복제하지 않고 JAR를 참조한다. 따라서 의존성이 configuration 사이를 이동만 한 경우에는 매니페스트 연결을 갱신하고 JAR 심볼은 다시 인덱싱하지 않는다.
+
+`--classpath`가 없으면 수집한 모든 classpath를 조회하므로 같은 FQN이 여러 버전에서 나올 수 있다. 알 수 없는 classpath는 유효한 값 목록과 함께 오류를 반환하고, 해석에 실패한 classpath도 빈 결과 대신 오류를 반환한다.
+
+## Gradle 수집과 source JAR
+
+루트 태스크는 JVM 하위 프로젝트와 `includeBuild`로 연결된 빌드의 export 태스크를 실행한다. 각 모듈은 실행별 임시 디렉터리에 고유한 파일을 작성한다. 같은 이름의 모듈도 서로 덮어쓰지 않으며 이전 실행 결과가 섞이지 않는다. Gradle이 보고한 프로젝트 경로를 사용해 빌드 파일의 수정 시각을 기록한다.
+
+Source JAR는 `ArtifactResolutionQuery`로 요청한다. 쿼리에 정확한 group, artifact, version을 지정하므로 compile/runtime configuration의 버전이 다를 때도 conflict resolution으로 한 버전만 선택되지 않는다. 각 바이너리 아티팩트는 자신의 정확한 버전에 대응하는 source JAR와 연결된다.
+
+해석하지 못한 configuration은 경고 후 생략하지 않고 `failures`에 기록한다. 이후 조회에서 해당 classpath를 선택하면 불완전한 결과를 정상 결과처럼 보이지 않도록 오류를 반환한다.
+
+## 전체 인덱싱 흐름
+
+```text
+Artifact { gav, jar, sourceJar }
+  │
+  ├─ sourceJar ──▶ build_source_table()
+  │                  각 .kt/.java 파일의 package 선언 파싱
+  │                  ──▶ SourceTable: (package, filename) → SourceEntry
+  │
+  └─ jar ──▶ process_class_files()
+                │
+                └─ 각 .class 파일:
+                    extract_symbols(bytes, artifact identity) ──▶ Vec<SymbolDoc>
+                      │
+                      └─ (package, source_file_name)으로 SourceTable 조회
+                          → has_source / source_path 설정
+                    add_symbol_doc() ──▶ Tantivy document
+```
+
+JAR 내용은 자주 바뀌지 않고 프로젝트가 사용하는 JAR 목록은 자주 바뀌므로 두 정보를 분리한다. 심볼 인덱스는 FQN, 이름, 종류, 접근 수준, 시그니처, JAR를 저장하고, 정확한 classpath와 해석 실패는 매니페스트가 관리한다.
+
+## 소스 조인
 
 ### SourceTable (`src/parser/jar.rs`)
 
@@ -37,103 +74,81 @@ type SourceTable = HashMap<(String, String), SourceEntry>;
 //                          ^package  ^filename
 
 struct SourceEntry {
-    path: String,            // JAR 내 전체 경로 (예: "commonMain/CoroutineScope.kt")
+    path: String,             // JAR 내 전체 경로 (예: "commonMain/CoroutineScope.kt")
     language: SourceLanguage, // Java | Kotlin
 }
 ```
 
-**조인 키**: `(package, filename)` — classfile의 `package` + `SourceFile` 속성으로 구성.
-디렉토리 구조(KMP source set, 표준 패키지 경로 등)에 의존하지 않으므로 모든 JAR 레이아웃에서 동일하게 동작.
+**조인 키**는 `(package, filename)`이며 classfile의 `package`와 `SourceFile` 속성으로 구성한다. 디렉터리 구조(KMP source set, 표준 패키지 경로 등)에 의존하지 않으므로 모든 JAR 레이아웃에서 동일하게 동작한다.
 
-```
-Source JAR:  commonMain/CoroutineScope.kt  →  파싱: "package kotlinx.coroutines"
-Binary JAR:  CoroutineScope.class          →  package=kotlinx.coroutines, SourceFile=CoroutineScope.kt
+```text
+Source JAR:  commonMain/CoroutineScope.kt  → 파싱: "package kotlinx.coroutines"
+Binary JAR:  CoroutineScope.class          → package=kotlinx.coroutines, SourceFile=CoroutineScope.kt
 
 Key: ("kotlinx.coroutines", "CoroutineScope.kt") → match
 ```
 
-**충돌 처리**: 같은 (package, filename) 쌍이 여러 경로에 있으면 `jvmMain/` 우선.
+같은 `(package, filename)` 쌍이 여러 경로에 있으면 `jvmMain/`을 우선한다.
 
-### SymbolDoc (`src/model/mod.rs`)
+### package 선언 파싱
 
-```rust
-struct SymbolDoc {
-    gav: String,                    // "com.google.guava:guava:33.0-jre"
-    symbol_kind: SymbolKind,        // Class | Method | Field
-    fqn: String,                    // "com.google.common.collect.ImmutableList"
-    package: String,                // "com.google.common.collect"
-    class_name: String,             // "ImmutableList"
-    simple_name: String,            // "ImmutableList" (method면 메서드명)
-    name_parts: String,             // "Immutable List" (CamelCase 분리)
-    descriptor: String,             // JVM descriptor
-    signature_display: String,      // 사람 읽기용 시그니처
-    access_flags: String,           // "public final"
-    has_source: bool,               // SourceTable에서 매칭 성공 여부
-    source_path: Option<String>,    // SourceTable에서 찾은 JAR 내 경로
-    source_language: Option<SourceLanguage>,
-    source_file_name: Option<String>, // classfile SourceFile 속성
-    kotlin_signature_display: Option<String>,
-}
-```
+`extract_package_declaration()`은 블록 주석, 라인 주석, `@file:` 어노테이션, BOM을 처리하는 상태 머신이다.
 
-### Tantivy 스키마 (`src/index/schema.rs`)
+- `in_block_comment` 플래그로 `/* */`를 추적한다.
+- 빈 줄, `//`, `@` 줄은 무시한다.
+- `package `를 찾으면 세미콜론을 제거한 뒤 반환한다.
+- `import`, `class` 등 코드 시작 줄에 도달하면 빈 문자열을 반환한다.
 
-| 카테고리 | 필드 | 옵션 | 용도 |
-|---------|------|------|------|
-| **Identity** | `gav`, `fqn`, `package`, `class_name`, `classpaths` | `STRING \| STORED` | exact match 필터링 |
-| **Identity** | `symbol_kind`, `access_level` | `STRING \| STORED \| FAST` | exact match 필터링 + 향후 집계/정렬용 columnar 저장 |
-| **Search** | `simple_name`, `name_parts` | `TEXT \| STORED` / `TEXT` | 토큰화 검색 |
-| **Search (reversed)** | `simple_name_rev` | `TEXT` | suffix glob 가속 (reversed simple_name) |
-| **Search (reversed)** | `package_rev` | `STRING` | suffix glob 가속 (reversed package) |
-| **Metadata** | `descriptor`, `signature_java`, `signature_kotlin`, `access_flags`, `source`, `source_path`, `source_language`, `source_file_name` | `STORED` (일부 `STRING \| STORED`) | 결과에 포함, 검색 불가 |
+## Tantivy 스키마와 모듈 역할
 
-## 모듈별 역할
+심볼 문서는 다음 범주를 포함한다.
+
+| 카테고리 | 내용 | 용도 |
+|---------|------|------|
+| Identity | FQN, package, class name, JAR identity, GAV | 정확한 심볼 및 아티팩트 식별 |
+| Kind/access | symbol kind, access level, access flags | 필터링과 결과 표시 |
+| Search | simple name, CamelCase 분리 토큰, reversed name/package | 이름·FQN·glob 검색 |
+| Source/signature | JVM descriptor, Java/Kotlin signature, source metadata | `find` 시그니처와 `show` 소스 해석 |
+
+classpath 배열은 심볼 문서의 필수 필드가 아니다. `--classpath` 필터는 매니페스트에서 선택한 JAR 집합을 먼저 적용한다.
 
 | 파일 | 역할 |
 |------|------|
-| `parser/jar.rs` | `build_source_table()`: source JAR → SourceTable 구축 |
-| `parser/jar.rs` | `extract_package_declaration()`: 소스 파일에서 package 선언 파싱 |
-| `parser/jar.rs` | `process_class_files()`: binary JAR의 .class 순회 |
-| `parser/classfile.rs` | `extract_symbols()`: .class → `Vec<SymbolDoc>` |
-| `parser/classfile.rs` | `source_file_name_from_bytes()`: SourceFile 속성 추출 |
-| `index/writer.rs` | `index_dependency()`: SourceTable 구축 + 심볼 추출 + 인덱싱 통합 |
-| `index/writer.rs` | `add_symbol_doc()`: SymbolDoc → Tantivy document 변환 |
-| `index/schema.rs` | `build_schema()`: Tantivy 필드 정의 |
-| `index/compat.rs` | `INDEX_VERSION` 정수와 저장된 버전 비교, `REQUIRED_FIELDS` 필수 필드 목록 |
-
-## package 선언 파싱 (`extract_package_declaration`)
-
-블록 주석, 라인 주석, `@file:` 어노테이션, BOM을 처리하는 상태 머신.
-
-- `in_block_comment` 플래그로 `/* */` 추적
-- 빈 줄, `//`, `@` 줄은 건너뜀
-- `package ` 발견 시 세미콜론 제거 후 반환
-- `import`, `class` 등 코드 시작 줄 도달 시 빈 문자열 반환
+| `parser/jar.rs` | SourceTable 구축, package 선언 파싱, binary JAR 순회 |
+| `parser/classfile.rs` | `.class`에서 심볼 및 SourceFile 속성 추출 |
+| `index/writer.rs` | 아티팩트 심볼 추가·삭제와 인덱스 커밋 |
+| `index/schema.rs` | Tantivy 필드 정의 |
+| `index/compat.rs` | `INDEX_VERSION` 비교와 `REQUIRED_FIELDS` 필수 필드 목록 |
+| `manifest/` | 아티팩트, 정확한 classpath, 해석 실패 기록 및 차분 |
 
 ## 갱신 방식 결정
 
-인덱스 버전은 CLI 릴리스와 독립적인 정수이며 초기값은 `1`입니다. `.classpath-surfer/index/version`에 기록하므로 `index clean` 시 인덱스와 함께 삭제됩니다.
+인덱스 버전은 CLI 릴리스와 독립적인 정수다. 스키마, 심볼 추출 방식, classpath 수집 방식이 기존 문서와 호환되지 않게 바뀌면 버전을 올린다.
 
-| 조건 | `index refresh` 동작 |
-|---|---|
-| 버전 없음, 형식 오류, 버전 불일치, 인덱스나 인덱싱 매니페스트 없음 | 의존성 목록이 같아도 전체 재빌드 |
-| 필수 필드 누락 또는 `--force` 지정 | 전체 재빌드 |
-| 버전과 스키마가 호환되고 루트 잠금 파일 및 빌드 파일에 변경 없음 | Gradle 호출 생략, `up_to_date` 반환 |
-| 버전과 스키마가 호환되지만 입력 변경 감지 | Gradle 실행 후 GAV 차이 비교 |
+| 조건 | `sync` 동작 |
+|------|-------------|
+| 버전과 스키마가 호환되고 모든 입력이 최신 상태 | Gradle 호출 없이 no-op |
+| 인덱스/매니페스트가 없거나 버전·필수 필드가 호환되지 않음 | 전체 리빌드 |
+| `--rebuild` 지정 | 입력이 같아도 전체 리빌드 |
+| 버전과 스키마가 호환되지만 lockfile 또는 빌드 스크립트 변경 | Gradle 실행 후 아티팩트 차이만 갱신 |
+| 일부 configuration 해석 실패 | 실패와 원인을 매니페스트에 기록하고 보고 |
 
-0.7.0 이전의 인덱스에는 버전이 없습니다. 검색이나 소스 조회에서 `INDEX_OUTDATED`가 발생하면 `classpath-surfer index refresh`를 실행합니다. 의존성 입력만 바뀐 경우에는 `INDEX_STALE`이 반환됩니다. 두 경우 모두 종료 코드는 `3`입니다. 갱신 시 인덱스 커밋, 매니페스트 및 변경 감지 정보 저장을 마친 뒤 버전을 기록합니다.
+조회 커맨드는 인덱스가 없거나 오래되었으면 `sync`를 안내한다. 갱신할 때는 인덱스를 커밋한 뒤 매니페스트와 변경 감지 정보를 교체한다.
 
-## 증분 인덱싱
+## 증분 인덱싱과 재시도 안전성
 
-`refresh` 커맨드에서 `ManifestDiff`를 통해 GAV 단위로 증분 처리:
+이전 매니페스트와 새 매니페스트를 **JAR 아티팩트 단위**로 비교한다.
 
-```
+```text
 compute_diff(current_manifest, previous_manifest)
-  → added:     새로 추가된 GAV → index_dependency()
-  → removed:   제거된 GAV     → delete_gav()
-  → unchanged: 변경 없음       → skip
+  → added:     새 JAR       → 아티팩트 심볼 인덱싱
+  → removed:   제거된 JAR   → 해당 JAR의 심볼 삭제
+  → unchanged: 변경 없음    → 심볼 인덱싱 생략
+  → remapped:  classpath만 변경 → 매니페스트 연결만 갱신
 ```
 
-## 스키마 마이그레이션
+같은 작업을 재시도해도 문서가 중복되지 않도록 JAR의 새 심볼을 추가하기 전에 기존 심볼을 삭제한다. 인덱스 커밋이 성공하기 전에는 새 매니페스트를 활성화하지 않는다. 이 순서를 통해 실패 후 다시 `sync`를 실행해도 이전의 일관된 상태를 사용하거나 작업을 안전하게 반복할 수 있다.
 
-`open_or_create_index()`에서 기존 인덱스의 스키마가 `REQUIRED_FIELDS`(`src/index/compat.rs`)에 정의된 필수 필드를 포함하지 않으면 인덱스 디렉토리를 삭제하고 새로 생성 (파괴적 마이그레이션).
+## 변경 감지
+
+Lockfile 해시와 참여 프로젝트 빌드 파일의 수정 시각을 비교한다. Included build의 convention plugin 스크립트도 추적하여 의존성 버전이 convention plugin에서 바뀐 경우를 감지한다. 입력 변경이 있을 때만 Gradle 해석을 수행하며, 조회 커맨드에서 자동으로 수행하지 않는다.

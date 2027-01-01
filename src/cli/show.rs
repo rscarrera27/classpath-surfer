@@ -1,314 +1,239 @@
+//! Unambiguous symbol selection and bounded source display.
+
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
 
+use crate::error::CliError;
 use crate::index::reader::IndexReader;
-use crate::manifest::ClasspathManifest;
+use crate::manifest::ArtifactInfo;
 use crate::model::{
-    FocusInfo, SearchQuery, ShowOutput, SourceOrigin, SourceProvider, SourceView, SymbolKind,
+    FocusInfo, SearchQuery, SearchResult, ShowOutput, SourceOrigin, SourceProvider, SourceView,
+    SymbolKind,
 };
 use crate::parser::jar;
 use crate::source::decompiler::Decompiler;
 use crate::source::{locator, resolver};
 
-/// Show options controlling focus behavior.
+/// Options for `show`.
 pub struct ShowOptions<'a> {
-    /// Fully qualified name (class, method, or field).
+    /// Class, method, or field FQN.
     pub fqn: &'a str,
-    /// Decompiler backend.
+    /// Exact Gradle classpath filter.
+    pub classpath: Option<&'a str>,
+    /// GAV glob filter.
+    pub dependency: Option<&'a str>,
+    /// Configured decompiler.
     pub decompiler: Decompiler,
-    /// Path to decompiler JAR.
+    /// Optional decompiler JAR from config.
     pub decompiler_jar: Option<&'a Path>,
-    /// Fail instead of decompiling.
+    /// Disable decompilation from config.
     pub no_decompile: bool,
-    /// Context lines before/after symbol (for method FQNs with source JAR).
-    pub context: usize,
-    /// Force full file display (focus metadata still set for TUI scroll).
-    pub full: bool,
+    /// Optional inclusive 1-based source range.
+    pub lines: Option<(usize, usize)>,
 }
 
-/// Minimum gap between window size and total lines before windowing kicks in.
-const FOCUS_MIN_SAVINGS: usize = 10;
-
-/// Lines above the symbol when centering in TUI viewport.
-pub const FOCUS_TOP_MARGIN: u16 = 5;
-
-/// Retrieve source code for a symbol and return structured output.
-///
-/// Supports class, method, and field FQNs. For methods and fields with a
-/// source JAR, focuses the output around the symbol definition using
-/// `LineNumberTable` (fields use their getter method's line number as proxy).
-pub fn run(project_dir: &Path, opts: &ShowOptions<'_>) -> Result<ShowOutput> {
-    super::require_manifest(project_dir)?;
-
-    let manifest_path = project_dir.join(".classpath-surfer/classpath-manifest.json");
-    let manifest: ClasspathManifest = load_manifest(&manifest_path)?;
-
-    run_with_manifest(project_dir, &manifest, opts)
-}
-
-/// Load show output with optional symbol focusing.
-///
-/// Resolves member FQNs via the index and applies focus windowing.
-/// Used by TUI search for auto-scroll.
-pub fn load_show_output_focused(
-    project_dir: &Path,
-    manifest: &ClasspathManifest,
-    opts: &ShowOptions<'_>,
-) -> Result<ShowOutput> {
-    run_with_manifest(project_dir, manifest, opts)
-}
-
-fn run_with_manifest(
-    project_dir: &Path,
-    manifest: &ClasspathManifest,
-    opts: &ShowOptions<'_>,
-) -> Result<ShowOutput> {
-    // 1. Index lookup -> symbol_kind + simple_name
-    let member_info = lookup_member_info(project_dir, opts.fqn);
-
-    // 2. Split into class FQN + optional member
-    let (class_fqn, member) = match &member_info {
-        Some((kind, simple_name)) if *kind != SymbolKind::Class => {
-            let class_fqn = opts
-                .fqn
-                .strip_suffix(&format!(".{simple_name}"))
-                .unwrap_or(opts.fqn);
-            (class_fqn.to_string(), Some((simple_name.as_str(), *kind)))
-        }
-        _ => (opts.fqn.to_string(), None),
+/// Select exactly one artifact and return a bounded source view.
+pub fn run(project_dir: &Path, options: &ShowOptions<'_>) -> Result<ShowOutput> {
+    let manifest = super::require_manifest(project_dir)?;
+    let jars = super::selected_jars(&manifest, options.classpath)?;
+    let reader = IndexReader::open(&project_dir.join(".classpath-surfer/index"))?;
+    let query = SearchQuery {
+        query: Some(options.fqn),
+        symbol_types: &[],
+        limit: usize::MAX,
+        offset: 0,
+        dependency: options.dependency,
+        access_levels: &[],
+        jars: Some(&jars),
+        package: None,
     };
-
-    // 3. Resolve source for the class
-    let mut output = load_show_output(
-        project_dir,
-        manifest,
-        &class_fqn,
-        opts.decompiler,
-        opts.decompiler_jar,
-        opts.no_decompile,
-    )?;
-    output.fqn = opts.fqn.to_string();
-
-    // 4. Focus for methods and fields with source
-    if let Some((simple_name, kind)) = member
-        && output.primary.source.has_source()
+    let (results, _, _) = reader.search(&query)?;
+    let mut candidates: BTreeMap<String, SearchResult> = BTreeMap::new();
+    for result in results
+        .into_iter()
+        .filter(|result| result.fqn == options.fqn)
     {
-        output.symbol_name = Some(simple_name.to_string());
-
-        let symbol_line = match kind {
-            SymbolKind::Method => {
-                resolve_method_line(manifest, &output.gav, &class_fqn, simple_name)
-            }
-            SymbolKind::Field => resolve_field_line(manifest, &output.gav, &class_fqn, simple_name),
-            _ => None,
-        };
-
-        if opts.full {
-            set_focus_metadata(&mut output.primary, symbol_line);
-        } else {
-            apply_focus(&mut output.primary, symbol_line, opts.context);
-        }
+        candidates.entry(result.jar.clone()).or_insert(result);
     }
 
-    Ok(output)
-}
+    if candidates.is_empty() {
+        return Err(CliError::resource_not_found(
+            "SYMBOL_NOT_FOUND",
+            format!(
+                "Symbol '{}' was not found with the requested filters.",
+                options.fqn
+            ),
+        )
+        .into());
+    }
+    if candidates.len() > 1 {
+        let commands = candidates
+            .values()
+            .map(|candidate| {
+                let mut command = format!(
+                    "  classpath-surfer show {} --dependency {}",
+                    options.fqn, candidate.gav
+                );
+                if let Some(classpath) = options.classpath {
+                    command.push_str(&format!(" --classpath {classpath}"));
+                }
+                command
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(CliError::general(
+            "AMBIGUOUS_SYMBOL",
+            format!(
+                "{} dependencies contain {}\n{commands}",
+                candidates.len(),
+                options.fqn
+            ),
+        )
+        .into());
+    }
 
-/// Load a [`ShowOutput`] without performing staleness checks.
-///
-/// This is the core source-resolution logic shared by the CLI `show` handler
-/// and the TUI search viewer (which loads the manifest once and skips repeated
-/// staleness checks on every Enter press).
-pub fn load_show_output(
-    project_dir: &Path,
-    manifest: &ClasspathManifest,
-    fqn: &str,
-    decompiler: Decompiler,
-    decompiler_jar: Option<&Path>,
-    no_decompile: bool,
-) -> Result<ShowOutput> {
+    let selected = candidates.into_values().next().unwrap();
+    let artifact = manifest.artifact_by_jar(&selected.jar).ok_or_else(|| {
+        CliError::general(
+            "MANIFEST_INDEX_MISMATCH",
+            format!(
+                "Indexed JAR '{}' is absent from manifest.json",
+                selected.jar
+            ),
+        )
+    })?;
+    let (class_fqn, member) = match selected.symbol_kind {
+        SymbolKind::Class => (options.fqn.to_string(), None),
+        kind => {
+            let suffix = format!(".{}", selected.simple_name);
+            let class_fqn = options
+                .fqn
+                .strip_suffix(&suffix)
+                .unwrap_or(options.fqn)
+                .to_string();
+            (class_fqn, Some((selected.simple_name.clone(), kind)))
+        }
+    };
     let resolved = resolver::resolve_source(
-        fqn,
+        &class_fqn,
         project_dir,
-        manifest,
-        decompiler,
-        decompiler_jar,
-        no_decompile,
+        artifact,
+        options.decompiler,
+        options.decompiler_jar,
+        options.no_decompile,
     )?;
-
-    let primary = source_code_to_view(&resolved.primary);
-    let secondary = resolved.secondary.as_ref().map(source_code_to_view);
+    let mut primary = source_code_to_view(&resolved.primary);
+    let declaration_line = class_declaration_line(&primary.content, &class_fqn).unwrap_or(1);
+    let symbol_line = match &member {
+        Some((name, kind)) => {
+            resolve_member_line(artifact, &class_fqn, name, *kind).unwrap_or(declaration_line)
+        }
+        None => declaration_line,
+    };
+    let range = options.lines.unwrap_or_else(|| match member {
+        Some(_) => (
+            symbol_line.saturating_sub(25).max(1),
+            symbol_line.saturating_add(25),
+        ),
+        None => (declaration_line, declaration_line.saturating_add(199)),
+    });
+    apply_window(&mut primary, range, symbol_line)?;
 
     Ok(ShowOutput {
-        fqn: fqn.to_string(),
+        fqn: options.fqn.to_string(),
         gav: resolved.gav,
-        symbol_name: None,
+        jar: selected.jar,
+        symbol_name: member.map(|(name, _)| name),
         primary,
-        secondary,
+        secondary: resolved.secondary.as_ref().map(source_code_to_view),
     })
 }
 
-/// Extract class bytes for a given GAV and class FQN.
-fn extract_class_bytes(
-    manifest: &ClasspathManifest,
-    gav: &str,
-    class_fqn: &str,
-) -> Option<Vec<u8>> {
-    let class_path = resolver::fqn_to_class_path(class_fqn);
-    let dep = manifest
-        .all_dependencies()
-        .into_iter()
-        .find(|d| d.gav() == gav)?;
-    jar::extract_entry(&dep.jar_path, &class_path).ok()
-}
-
-/// Extract method line from classfile `LineNumberTable`.
-fn resolve_method_line(
-    manifest: &ClasspathManifest,
-    gav: &str,
+fn resolve_member_line(
+    artifact: &ArtifactInfo,
     class_fqn: &str,
     simple_name: &str,
+    kind: SymbolKind,
 ) -> Option<usize> {
-    let class_bytes = extract_class_bytes(manifest, gav, class_fqn)?;
-
-    // Constructors: index stores class simple name (with $ replaced by .),
-    // classfile uses "<init>". Normalize $ → . for comparison.
-    let class_simple = class_fqn.rsplit('.').next().unwrap_or(class_fqn);
-    let class_simple_normalized = class_simple.replace('$', ".");
-    let classfile_name = if simple_name == class_simple_normalized {
-        "<init>"
-    } else {
-        simple_name
-    };
-
-    locator::find_method_line_from_classfile(&class_bytes, classfile_name)
+    let bytes =
+        jar::extract_entry(&artifact.jar_path, &resolver::fqn_to_class_path(class_fqn)).ok()?;
+    match kind {
+        SymbolKind::Method => {
+            let class_simple = class_fqn
+                .rsplit('.')
+                .next()
+                .unwrap_or(class_fqn)
+                .replace('$', ".");
+            let classfile_name = if simple_name == class_simple {
+                "<init>"
+            } else {
+                simple_name
+            };
+            locator::find_method_line_from_classfile(&bytes, classfile_name)
+        }
+        SymbolKind::Field => {
+            let mut chars = simple_name.chars();
+            let getter = chars
+                .next()
+                .map(|first| format!("get{}{}", first.to_uppercase(), chars.as_str()));
+            getter
+                .as_deref()
+                .and_then(|name| locator::find_method_line_from_classfile(&bytes, name))
+                .or_else(|| locator::find_method_line_from_classfile(&bytes, simple_name))
+        }
+        SymbolKind::Class => None,
+    }
 }
 
-/// Extract field line from the classfile by finding its getter method's `LineNumberTable`.
-///
-/// Fields themselves have no line number info, but Kotlin properties generate
-/// getter methods (`getXxx`) whose `LineNumberTable` points to the property
-/// declaration line.
-fn resolve_field_line(
-    manifest: &ClasspathManifest,
-    gav: &str,
-    class_fqn: &str,
-    simple_name: &str,
-) -> Option<usize> {
-    let class_bytes = extract_class_bytes(manifest, gav, class_fqn)?;
-
-    // Try getter method (Kotlin property: val foo → getFoo())
-    let getter = format!(
-        "get{}",
-        simple_name
-            .chars()
-            .next()
-            .map(|c| {
-                let upper: String = c.to_uppercase().collect();
-                format!("{upper}{}", &simple_name[c.len_utf8()..])
-            })
-            .unwrap_or_default()
+fn class_declaration_line(content: &str, class_fqn: &str) -> Option<usize> {
+    let class_name = class_fqn.rsplit(['.', '$']).next().unwrap_or(class_fqn);
+    let pattern = format!(
+        r"(?:class|interface|enum|record|object|trait|@interface)\s+{}\b",
+        regex::escape(class_name)
     );
-    if let Some(line) = locator::find_method_line_from_classfile(&class_bytes, &getter) {
-        return Some(line);
-    }
-
-    // Try field name directly (Kotlin boolean `isXxx` properties keep the name as-is)
-    locator::find_method_line_from_classfile(&class_bytes, simple_name)
-}
-
-/// Set focus metadata without truncating content (--full / TUI mode).
-fn set_focus_metadata(view: &mut SourceView, symbol_line: Option<usize>) {
-    if let Some(symbol_line) = symbol_line {
-        let total_lines = view.content.lines().count();
-        view.focus = Some(FocusInfo {
-            symbol_line,
-            start_line: 1,
-            end_line: total_lines,
-            total_lines,
-        });
-    }
-}
-
-/// Window the source content around the method definition.
-fn apply_focus(view: &mut SourceView, symbol_line: Option<usize>, context: usize) {
-    let symbol_line = match symbol_line {
-        Some(l) => l,
-        None => return,
-    };
-
-    let total_lines = view.content.lines().count();
-    let window_size = context * 2 + 1;
-    if total_lines <= window_size + FOCUS_MIN_SAVINGS {
-        view.focus = Some(FocusInfo {
-            symbol_line,
-            start_line: 1,
-            end_line: total_lines,
-            total_lines,
-        });
-        return;
-    }
-
-    let start = symbol_line.saturating_sub(context).max(1);
-    let end = (symbol_line + context).min(total_lines);
-
-    let focused_content: String = view
-        .content
+    let declaration = regex::Regex::new(&pattern).ok()?;
+    content
         .lines()
-        .enumerate()
-        .filter(|(i, _)| {
-            let n = i + 1;
-            n >= start && n <= end
-        })
-        .map(|(_, line)| line)
-        .collect::<Vec<_>>()
-        .join("\n");
+        .position(|line| declaration.is_match(line))
+        .map(|index| index + 1)
+}
 
+fn apply_window(view: &mut SourceView, range: (usize, usize), symbol_line: usize) -> Result<()> {
+    let lines: Vec<&str> = view.content.lines().collect();
+    let total_lines = lines.len();
+    let (start, requested_end) = range;
+    if start == 0 || requested_end < start || start > total_lines.max(1) {
+        return Err(CliError::usage(
+            "INVALID_LINE_RANGE",
+            format!(
+                "Line range {start}:{requested_end} is invalid for a {total_lines}-line source file"
+            ),
+        )
+        .into());
+    }
+    let end = requested_end.min(total_lines);
+    view.content = if total_lines == 0 {
+        String::new()
+    } else {
+        lines[start - 1..end].join("\n")
+    };
+    view.line_count = end.saturating_sub(start) + usize::from(total_lines > 0);
     view.focus = Some(FocusInfo {
         symbol_line,
         start_line: start,
         end_line: end,
         total_lines,
     });
-    view.content = focused_content;
-    view.line_count = end - start + 1;
-
-    // Append #L fragment to source_path
     if let SourceOrigin::SourceJar {
-        source_path: Some(ref mut path),
+        source_path: Some(path),
         ..
-    } = view.source
+    } = &mut view.source
     {
         *path = format!("{path}#L{start}-L{end}");
     }
-}
-
-/// Look up FQN in the index to determine symbol_kind and simple_name.
-///
-/// FQNs always have 2+ dots, so the auto-detect logic in `build_base_query`
-/// treats them as exact FQN matches — no explicit mode flag needed.
-fn lookup_member_info(project_dir: &Path, fqn: &str) -> Option<(SymbolKind, String)> {
-    let index_dir = project_dir.join(".classpath-surfer/index");
-    let reader = IndexReader::open(&index_dir).ok()?;
-    let query = SearchQuery {
-        query: Some(fqn),
-        symbol_types: &[],
-        limit: 1,
-        offset: 0,
-        dependency: None,
-        access_levels: &[],
-        classpath: None,
-        package: None,
-    };
-    let (results, _, _) = reader.search(&query).ok()?;
-    let result = results.first()?;
-    Some((result.symbol_kind, result.simple_name.clone()))
-}
-
-/// Load and parse a [`ClasspathManifest`] from disk.
-pub fn load_manifest(manifest_path: &Path) -> Result<ClasspathManifest> {
-    let json = std::fs::read_to_string(manifest_path)?;
-    Ok(serde_json::from_str(&json)?)
+    Ok(())
 }
 
 fn source_code_to_view(source: &SourceProvider) -> SourceView {
@@ -317,32 +242,26 @@ fn source_code_to_view(source: &SourceProvider) -> SourceView {
             content,
             path,
             language,
-        } => {
-            let line_count = content.lines().count();
-            SourceView {
-                content: content.clone(),
-                language: language.to_string(),
-                source: SourceOrigin::SourceJar {
-                    source_path: Some(path.clone()),
-                    source_language: Some(*language),
-                    source_file_name: None,
-                },
-                line_count,
-                focus: None,
-            }
-        }
-        SourceProvider::Decompiler { content } => {
-            let line_count = content.lines().count();
-            SourceView {
-                content: content.clone(),
-                language: "java".to_string(),
-                source: SourceOrigin::Decompiled {
-                    source_language: None,
-                    source_file_name: None,
-                },
-                line_count,
-                focus: None,
-            }
-        }
+        } => SourceView {
+            line_count: content.lines().count(),
+            content: content.clone(),
+            language: language.to_string(),
+            source: SourceOrigin::SourceJar {
+                source_path: Some(path.clone()),
+                source_language: Some(*language),
+                source_file_name: None,
+            },
+            focus: None,
+        },
+        SourceProvider::Decompiler { content } => SourceView {
+            line_count: content.lines().count(),
+            content: content.clone(),
+            language: "java".to_string(),
+            source: SourceOrigin::Decompiled {
+                source_language: None,
+                source_file_name: None,
+            },
+            focus: None,
+        },
     }
 }

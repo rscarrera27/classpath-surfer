@@ -1,6 +1,6 @@
 [package]
 name = "classpath-surfer"
-version = "0.7.0"
+version = "0.10.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Fast dependency symbol search for Gradle Java/Kotlin projects"
@@ -33,11 +33,7 @@ sha2 = "0.10"
 hex = "0.4"
 tempfile = "3"
 prost = "0.14"
-ratatui = "0.30"
-crossterm = "0.29"
-syntect = { version = "5.3.0", features = ["yaml-load"] }
 ctrlc = { version = "3", features = ["termination"] }
-indicatif = "0.17"
 
 [build-dependencies]
 prost-build = "0.14"

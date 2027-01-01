@@ -102,7 +102,7 @@ pub fn run_export_task(
                         "GRADLE_TIMEOUT",
                         format!(
                             "Gradle task timed out after {timeout_secs} seconds. \
-                             Use --timeout to increase the limit."
+                             Increase `gradle_timeout` in .classpath-surfer/config.json."
                         ),
                     )
                     .into());

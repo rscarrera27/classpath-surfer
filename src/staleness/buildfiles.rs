@@ -1,13 +1,11 @@
+//! Build-script and convention-plugin modification tracking.
+
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-/// Gradle build file names tracked for staleness detection.
-///
-/// Shared between the reader ([`check_build_files`]) and the writer
-/// ([`super::writer::update_markers`]) so that both sides agree on the
-/// set of files to monitor.
+/// Build files tracked directly in every participating Gradle project.
 pub const BUILD_FILES: &[&str] = &[
     "build.gradle",
     "build.gradle.kts",
@@ -16,41 +14,97 @@ pub const BUILD_FILES: &[&str] = &[
     "gradle/libs.versions.toml",
 ];
 
-/// Check staleness via build file modification times.
-/// Returns true if stale, false if up-to-date.
+/// Source directories that can contain precompiled convention plugin scripts.
+pub const CONVENTION_SCRIPT_DIRS: &[&str] = &["src/main/groovy", "src/main/kotlin"];
+
+/// Check tracked files for modifications, deletion, and newly added scripts.
 pub fn check_build_files(project_dir: &Path) -> Result<bool> {
-    let mtimes_path = project_dir.join(".classpath-surfer/build-file-mtimes.json");
+    let surfer_dir = project_dir.join(".classpath-surfer");
+    let mtimes_path = surfer_dir.join("build-file-mtimes.json");
     if !mtimes_path.exists() {
-        return Ok(true); // No saved mtimes — stale
+        return Ok(true);
     }
 
-    let saved_json = std::fs::read_to_string(&mtimes_path)?;
-    let saved_mtimes: HashMap<String, u64> = serde_json::from_str(&saved_json)?;
-
-    // Check each saved file's current mtime.
-    // Paths are stored relative to project_dir.
-    for (rel_path, saved_mtime) in &saved_mtimes {
-        let path = project_dir.join(rel_path);
-        if !path.exists() {
-            // File was deleted — stale
-            return Ok(true);
-        }
-        if let Ok(meta) = std::fs::metadata(&path)
-            && let Ok(modified) = meta.modified()
-            && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
-            && duration.as_secs() != *saved_mtime
-        {
+    let saved_mtimes: HashMap<String, u64> =
+        serde_json::from_str(&std::fs::read_to_string(mtimes_path)?)?;
+    for (key, saved_mtime) in &saved_mtimes {
+        let path = project_dir.join(key);
+        if file_mtime(&path) != Some(*saved_mtime) {
             return Ok(true);
         }
     }
 
-    // Also check if new build files appeared that weren't tracked
-    for filename in BUILD_FILES {
-        let path = project_dir.join(filename);
-        if path.exists() && !saved_mtimes.contains_key(*filename) {
-            return Ok(true);
+    let dirs_path = surfer_dir.join("build-input-dirs.json");
+    let dirs: Vec<PathBuf> = if dirs_path.exists() {
+        serde_json::from_str(&std::fs::read_to_string(dirs_path)?)?
+    } else {
+        vec![project_dir.to_path_buf()]
+    };
+    for dir in dirs {
+        let dir = if dir.is_absolute() {
+            dir
+        } else {
+            project_dir.join(dir)
+        };
+        for path in collect_build_files(&dir) {
+            if !saved_mtimes.contains_key(&path_key(project_dir, &path)) {
+                return Ok(true);
+            }
         }
     }
 
     Ok(false)
+}
+
+/// Collect standard build files and convention plugin scripts below a project.
+pub fn collect_build_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for filename in BUILD_FILES {
+        let path = dir.join(filename);
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    for script_dir in CONVENTION_SCRIPT_DIRS {
+        collect_gradle_scripts(&dir.join(script_dir), &mut files);
+    }
+    files.sort();
+    files
+}
+
+/// Store a path relative to the main project whenever possible.
+pub(crate) fn path_key(project_dir: &Path, path: &Path) -> String {
+    path.strip_prefix(project_dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(crate) fn file_mtime(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as u64)
+}
+
+fn collect_gradle_scripts(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_gradle_scripts(&path, files);
+        } else if path.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".gradle") || name.ends_with(".gradle.kts"))
+        {
+            files.push(path);
+        }
+    }
 }

@@ -1,35 +1,47 @@
-use std::collections::HashSet;
+//! JAR-level manifest diff for safe incremental indexing.
 
-use super::ClasspathManifest;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// GAV-level diff between two classpath manifests, used for incremental indexing.
-///
-/// Each set contains GAV strings (`group:artifact:version`).
+use super::{ArtifactInfo, ClasspathManifest};
+
+/// Artifact changes between two manifests, keyed by JAR path.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct ManifestDiff {
-    /// GAVs present in the current manifest but absent from the previous one.
-    pub added: HashSet<String>,
-    /// GAVs present in the previous manifest but absent from the current one.
-    pub removed: HashSet<String>,
-    /// GAVs present in both manifests (no re-indexing needed).
-    pub unchanged: HashSet<String>,
+    /// JARs present only in the current manifest.
+    pub added: BTreeSet<String>,
+    /// JARs present only in the previous manifest.
+    pub removed: BTreeSet<String>,
+    /// JARs retained at the same path whose coordinates, sources, or local file changed.
+    pub changed: BTreeSet<String>,
+    /// JARs whose indexed content and metadata are unchanged.
+    pub unchanged: BTreeSet<String>,
 }
 
-/// Compute the GAV-level diff between a `current` and `previous` manifest.
-///
-/// The diff drives incremental indexing: added GAVs are indexed, removed GAVs
-/// are deleted from the index, and unchanged GAVs are left as-is.
+/// Compute the artifact diff. Classpath-only changes intentionally produce no
+/// document changes because classpath membership lives solely in the manifest.
 pub fn compute_diff(current: &ClasspathManifest, previous: &ClasspathManifest) -> ManifestDiff {
-    let current_gavs: HashSet<String> =
-        current.all_dependencies().iter().map(|d| d.gav()).collect();
-    let previous_gavs: HashSet<String> = previous
-        .all_dependencies()
-        .iter()
-        .map(|d| d.gav())
-        .collect();
+    let current = artifact_map(current);
+    let previous = artifact_map(previous);
+    let current_keys: BTreeSet<_> = current.keys().cloned().collect();
+    let previous_keys: BTreeSet<_> = previous.keys().cloned().collect();
+
+    let (changed, unchanged) = current_keys
+        .intersection(&previous_keys)
+        .cloned()
+        .partition(|jar| current[jar] != previous[jar]);
 
     ManifestDiff {
-        added: current_gavs.difference(&previous_gavs).cloned().collect(),
-        removed: previous_gavs.difference(&current_gavs).cloned().collect(),
-        unchanged: current_gavs.intersection(&previous_gavs).cloned().collect(),
+        added: current_keys.difference(&previous_keys).cloned().collect(),
+        removed: previous_keys.difference(&current_keys).cloned().collect(),
+        changed,
+        unchanged,
     }
+}
+
+fn artifact_map(manifest: &ClasspathManifest) -> BTreeMap<String, &ArtifactInfo> {
+    manifest
+        .artifacts
+        .iter()
+        .map(|artifact| (artifact.jar_key(), artifact))
+        .collect()
 }

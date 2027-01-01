@@ -30,7 +30,7 @@ impl IndexReader {
     ///
     /// Returns an error if the index schema is missing required fields,
     /// indicating that the index was built with an older version and needs
-    /// to be rebuilt via `classpath-surfer index refresh --force`.
+    /// to be rebuilt via `classpath-surfer sync`.
     pub fn open(index_dir: &Path) -> Result<Self> {
         let index = Index::open_in_dir(index_dir)
             .with_context(|| format!("opening index at {}", index_dir.display()))?;
@@ -47,11 +47,11 @@ impl IndexReader {
                 "INDEX_OUTDATED",
                 format!(
                     "Index schema is outdated (missing fields: {}). \
-                     Run `classpath-surfer index refresh` to rebuild.",
+                     Run `classpath-surfer sync` to rebuild.",
                     missing.join(", ")
                 ),
             )
-            .with_suggested_command("classpath-surfer index refresh")
+            .with_suggested_command("classpath-surfer sync")
             .into());
         }
 
@@ -66,9 +66,9 @@ impl IndexReader {
     ///
     /// Search mode is auto-detected from the query string:
     ///
-    /// - **Glob on FQN** — glob chars (`*`/`?`) + 2+ dots → regex on `fqn`.
+    /// - **Glob on FQN** — glob chars (`*`/`?`) + a dot → regex on `fqn`.
     /// - **Glob on simple name** — glob chars, < 2 dots → regex on `simple_name`.
-    /// - **FQN exact** — 2+ dots, no glob chars → `TermQuery` on `fqn`.
+    /// - **FQN exact** — a dot, no glob chars → `TermQuery` on `fqn`.
     /// - **Smart search** — everything else → token search on `simple_name` +
     ///   `name_parts` with AND semantics and prefix matching.
     ///
@@ -87,24 +87,18 @@ impl IndexReader {
         let schema = self.index.schema();
         let searcher = self.reader.searcher();
         let is_listing = sq.query.is_none();
-
         let mut clauses: Vec<(Occur, Box<dyn tantivy::query::Query>)> = vec![];
-
-        // Base query (search mode classification)
         clauses.push((Occur::Must, build_base_query(&self.index, &schema, sq)?));
 
-        // Symbol type filter
         if let Some(filter) = build_symbol_type_filter(&schema, sq.symbol_types) {
             clauses.push((Occur::Must, filter));
         }
 
-        // Dependency GAV filter
-        let matched_gavs = if let Some(dep) = sq.dependency {
-            let (filter, gavs) = self.build_gav_filter(&schema, dep)?;
+        let matched_gavs = if let Some(dependency) = sq.dependency {
+            let (filter, gavs) = self.build_gav_filter(&schema, dependency)?;
             if let Some(filter) = filter {
                 clauses.push((Occur::Must, filter));
             } else {
-                // Empty glob match — no results possible
                 return Ok((vec![], 0, Some(vec![])));
             }
             Some(gavs)
@@ -112,75 +106,58 @@ impl IndexReader {
             None
         };
 
-        // Access level filter
         if let Some(filter) = build_access_level_filter(&schema, sq.access_levels) {
             clauses.push((Occur::Must, filter));
         }
-
-        // Package filter
-        if let Some(pkg) = sq.package {
-            if let Some(filter) = self.build_package_filter(&schema, pkg)? {
-                clauses.push((Occur::Must, filter));
-            } else {
-                // Empty match — no results possible
+        if let Some(package) = sq.package
+            && let Some(filter) = self.build_package_filter(&schema, package)?
+        {
+            clauses.push((Occur::Must, filter));
+        }
+        if let Some(jars) = sq.jars {
+            if jars.is_empty() {
                 return Ok((vec![], 0, matched_gavs));
             }
-        }
-
-        // The stored STRING contains comma-separated classpaths. Match whole
-        // entries before counting and paging, including in ranked searches.
-        if let Some(cp) = sq.classpath {
-            let field = schema.get_field("classpaths")?;
-            let pattern = format!("([^,]+,)*{}(,[^,]+)*", regex_escape_term(cp));
-            clauses.push((
-                Occur::Must,
-                Box::new(RegexQuery::from_pattern(&pattern, field)?),
-            ));
+            clauses.push((Occur::Must, build_jar_filter(&schema, jars)?));
         }
 
         let combined = BooleanQuery::new(clauses);
         let max_docs = searcher.num_docs() as usize;
-        if sq.limit == 0 || sq.offset >= max_docs {
+        if max_docs == 0 {
+            return Ok((vec![], 0, matched_gavs));
+        }
+        if sq.limit == 0 {
             return Ok((vec![], searcher.search(&combined, &Count)?, matched_gavs));
         }
 
-        let limit = sq.limit.min(max_docs - sq.offset);
-        let collector = if is_listing && sq.classpath.is_some() {
-            // Keep the global kind/FQN ordering for classpath listings.
-            let count = searcher.search(&combined, &Count)?;
-            if sq.offset >= count {
-                return Ok((vec![], count, matched_gavs));
-            }
-            TopDocs::with_limit(count)
-        } else if is_listing {
-            TopDocs::with_limit(sq.offset + limit)
-        } else {
-            TopDocs::with_limit(limit).and_offset(sq.offset)
-        };
-        let (top_docs, total_count) = searcher.search(&combined, &(collector, Count))?;
-        let mut results = Vec::with_capacity(top_docs.len());
-        for (_, addr) in top_docs {
-            let doc = searcher.doc(addr)?;
-            results.push(doc_to_search_result(&schema, &doc));
+        // Collect scores first, then apply deterministic tie-breakers before
+        // pagination. Segment/document order never leaks into CLI output.
+        let top_docs = searcher.search(&combined, &TopDocs::with_limit(max_docs))?;
+        let total_count = top_docs.len();
+        let mut scored = Vec::with_capacity(total_count);
+        for (score, address) in top_docs {
+            let document = searcher.doc(address)?;
+            scored.push((score, doc_to_search_result(&schema, &document)));
         }
-
-        if is_listing {
-            results.sort_by(|a, b| {
-                let kind_order = |k: &SymbolKind| -> u8 {
-                    match k {
-                        SymbolKind::Class => 0,
-                        SymbolKind::Method => 1,
-                        SymbolKind::Field => 2,
-                    }
-                };
-                kind_order(&a.symbol_kind)
-                    .cmp(&kind_order(&b.symbol_kind))
-                    .then_with(|| a.fqn.cmp(&b.fqn))
-            });
-
-            results = results.into_iter().skip(sq.offset).take(limit).collect();
-        }
-
+        scored.sort_by(|(score_a, a), (score_b, b)| {
+            let relevance = if is_listing {
+                std::cmp::Ordering::Equal
+            } else {
+                score_b.total_cmp(score_a)
+            };
+            relevance
+                .then_with(|| kind_order(&a.symbol_kind).cmp(&kind_order(&b.symbol_kind)))
+                .then_with(|| a.fqn.cmp(&b.fqn))
+                .then_with(|| a.gav.cmp(&b.gav))
+                .then_with(|| a.jar.cmp(&b.jar))
+                .then_with(|| a.signature.java.cmp(&b.signature.java))
+        });
+        let results = scored
+            .into_iter()
+            .skip(sq.offset)
+            .take(sq.limit)
+            .map(|(_, result)| result)
+            .collect();
         Ok((results, total_count, matched_gavs))
     }
 
@@ -263,6 +240,16 @@ impl IndexReader {
         let searcher = self.reader.searcher();
         let count = searcher.search(&AllQuery, &tantivy::collector::Count)?;
         Ok(count)
+    }
+
+    /// Count indexed symbols originating from one exact JAR path.
+    pub fn count_symbols_for_jar(&self, jar: &str) -> Result<usize> {
+        let field = self.index.schema().get_field("jar")?;
+        let query = TermQuery::new(
+            tantivy::Term::from_field_text(field, jar),
+            IndexRecordOption::Basic,
+        );
+        Ok(self.reader.searcher().search(&query, &Count)?)
     }
 
     /// List all unique packages in the index with their symbol counts.
@@ -402,11 +389,11 @@ impl IndexReader {
 /// Classify the search mode and build the base Tantivy query.
 ///
 /// Search mode classification (auto-detected from query string):
-/// 1. **Glob on FQN** — query has glob chars (`*`/`?`) and 2+ dots →
+/// 1. **Glob on FQN** — query has glob chars (`*`/`?`) and a dot →
 ///    `RegexQuery` on `fqn` field (case-sensitive).
 /// 2. **Glob on simple name** — query has glob chars but fewer than 2 dots →
 ///    `RegexQuery` on `simple_name` field (lowercased).
-/// 3. **FQN exact match** — query has 2+ dots, no glob chars →
+/// 3. **FQN exact match** — query has a dot, no glob chars →
 ///    `TermQuery` on `fqn` field.
 /// 4. **Smart token search** — everything else → token search on
 ///    `simple_name` + `name_parts` with prefix matching.
@@ -422,7 +409,7 @@ fn build_base_query(
     let has_glob = query_str.contains('*') || query_str.contains('?');
     let dot_count = query_str.chars().filter(|&c| c == '.').count();
 
-    if has_glob && dot_count >= 2 {
+    if has_glob && dot_count >= 1 {
         // Glob on FQN (case-sensitive)
         let fqn_field = schema.get_field("fqn").unwrap();
         return Ok(Box::new(RegexQuery::from_pattern(
@@ -449,8 +436,8 @@ fn build_base_query(
         }
     }
 
-    // Auto-detect FQN exact match (2+ dots)
-    if dot_count >= 2 {
+    // Auto-detect FQN exact match (a dot)
+    if dot_count >= 1 {
         let fqn_field = schema.get_field("fqn").unwrap();
         return Ok(Box::new(TermQuery::new(
             tantivy::Term::from_field_text(fqn_field, query_str),
@@ -559,6 +546,31 @@ fn build_access_level_filter(
     Some(Box::new(BooleanQuery::new(level_clauses)))
 }
 
+fn build_jar_filter(schema: &Schema, jars: &[String]) -> Result<Box<dyn tantivy::query::Query>> {
+    let field = schema.get_field("jar")?;
+    let clauses = jars
+        .iter()
+        .map(|jar| {
+            (
+                Occur::Should,
+                Box::new(TermQuery::new(
+                    tantivy::Term::from_field_text(field, jar),
+                    IndexRecordOption::Basic,
+                )) as Box<dyn tantivy::query::Query>,
+            )
+        })
+        .collect();
+    Ok(Box::new(BooleanQuery::new(clauses)))
+}
+
+fn kind_order(kind: &SymbolKind) -> u8 {
+    match kind {
+        SymbolKind::Class => 0,
+        SymbolKind::Method => 1,
+        SymbolKind::Field => 2,
+    }
+}
+
 fn doc_to_search_result(schema: &Schema, doc: &tantivy::TantivyDocument) -> SearchResult {
     let get_text = |field_name: &str| -> String {
         schema
@@ -597,15 +609,9 @@ fn doc_to_search_result(schema: &Schema, doc: &tantivy::TantivyDocument) -> Sear
         Some(kt_sig)
     };
 
-    let classpaths_str = get_text("classpaths");
-    let classpaths: Vec<String> = if classpaths_str.is_empty() {
-        vec![]
-    } else {
-        classpaths_str.split(',').map(|s| s.to_string()).collect()
-    };
-
     SearchResult {
         gav: get_text("gav"),
+        jar: get_text("jar"),
         symbol_kind,
         fqn: get_text("fqn"),
         simple_name: get_text("simple_name"),
@@ -616,7 +622,6 @@ fn doc_to_search_result(schema: &Schema, doc: &tantivy::TantivyDocument) -> Sear
         access_flags: get_text("access_flags"),
         source,
         source_language,
-        classpaths,
     }
 }
 

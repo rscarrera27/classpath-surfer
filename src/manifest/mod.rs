@@ -1,119 +1,189 @@
-//! Gradle classpath manifest model.
+//! Classpath manifest model.
 //!
-//! A `ClasspathManifest` mirrors the Gradle dependency graph: it contains
-//! modules (Gradle sub-projects), each with configurations (e.g. `compileClasspath`),
-//! each listing resolved `DependencyInfo` entries (GAV + JAR path).
-//! The `diff` and `merge` submodules support incremental re-indexing.
+//! The manifest owns the relationship between Gradle classpaths and JAR files.
+//! Symbols in the Tantivy index only identify their originating JAR, so moving a
+//! dependency between configurations never requires rewriting symbol documents.
 
-/// GAV-level diff between manifests for incremental re-indexing.
+/// Artifact-level diff between manifests for incremental re-indexing.
 pub mod diff;
-/// Per-module manifest merging and dependency deduplication.
+/// Per-project Gradle export merging.
 pub mod merge;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
-/// Top-level classpath manifest produced by the Gradle export task.
-///
-/// Mirrors the Gradle project structure: one manifest contains multiple modules
-/// (Gradle subprojects), each with resolved configurations.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+use crate::error::CliError;
+
+/// Manifest file name inside `.classpath-surfer/`.
+pub const MANIFEST_FILE: &str = "manifest.json";
+
+/// Resolved artifacts, classpath membership, and resolution failures for a build.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClasspathManifest {
-    /// Gradle version that produced this manifest.
+    /// Gradle version that produced this manifest, when supplied by the exporter.
+    #[serde(default)]
     pub gradle_version: String,
-    /// ISO-8601 timestamp of when the export was performed.
+    /// Export timestamp retained for diagnostics.
+    #[serde(default)]
     pub extraction_timestamp: String,
-    /// Per-module manifests (one per Gradle subproject).
-    pub modules: Vec<ModuleManifest>,
+    /// Unique binary JARs. Artifact identity is the JAR path, not its GAV.
+    pub artifacts: Vec<ArtifactInfo>,
+    /// Exact Gradle classpath name to ordered indices into [`artifacts`](Self::artifacts).
+    pub classpaths: BTreeMap<String, Vec<usize>>,
+    /// Configurations Gradle could not resolve.
+    #[serde(default)]
+    pub failures: Vec<ResolutionFailure>,
 }
 
-/// Manifest for a single Gradle subproject (module).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModuleManifest {
-    /// Gradle project path (e.g. `":app"`, `":lib:core"`).
-    pub module_path: String,
-    /// Resolved configurations within this module.
-    pub configurations: Vec<ConfigurationManifest>,
-}
-
-/// A resolved Gradle configuration (e.g. `compileClasspath`, `runtimeClasspath`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConfigurationManifest {
-    /// Configuration name (e.g. `"compileClasspath"`).
-    pub name: String,
-    /// Dependencies resolved under this configuration.
-    #[serde(alias = "libraries")]
-    pub dependencies: Vec<DependencyInfo>,
-}
-
-/// A single resolved dependency with its Maven coordinates and local JAR paths.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub struct DependencyInfo {
-    /// Maven group ID (e.g. `"com.google.guava"`).
-    pub group: String,
-    /// Maven artifact ID (e.g. `"guava"`).
-    pub artifact: String,
-    /// Resolved version string (e.g. `"33.0-jre"`).
-    pub version: String,
-    /// Absolute path to the binary (classes) JAR on disk.
+/// A single binary JAR and its optional source JAR.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactInfo {
+    /// Maven coordinates, or a `local:<file name>` identifier for file dependencies.
+    pub gav: String,
+    /// Absolute path to the binary JAR.
+    #[serde(rename = "jar")]
     pub jar_path: PathBuf,
-    /// Absolute path to the source JAR, if available.
+    /// Absolute path to the source JAR, if one was resolved.
+    #[serde(
+        rename = "sourceJar",
+        alias = "source_jar_path",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub source_jar_path: Option<PathBuf>,
-    /// The classpath that pulled in this dependency (e.g. `"compile"`).
-    pub classpath: String,
+    /// Binary JAR size in bytes, used to detect changed local files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Binary JAR modification time in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<u64>,
+    /// Whether this is a file dependency rather than a module dependency.
+    #[serde(default)]
+    pub local: bool,
 }
 
-impl DependencyInfo {
-    /// Returns the Maven GAV string (`group:artifact:version`).
-    pub fn gav(&self) -> String {
-        format!("{}:{}:{}", self.group, self.artifact, self.version)
+impl ArtifactInfo {
+    /// Return the Maven coordinates or local artifact identifier.
+    pub fn gav(&self) -> &str {
+        &self.gav
     }
+
+    /// Return the canonical string key used by the index and incremental diff.
+    pub fn jar_key(&self) -> String {
+        self.jar_path.to_string_lossy().into_owned()
+    }
+}
+
+/// A Gradle configuration resolution failure.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolutionFailure {
+    /// Exact classpath name, such as `:app:compileClasspath`.
+    pub classpath: String,
+    /// Gradle's resolution error.
+    pub cause: String,
 }
 
 impl ClasspathManifest {
-    /// Build a mapping from GAV string to the set of classpaths that include it.
-    ///
-    /// Unlike [`all_dependencies()`](Self::all_dependencies) which deduplicates by GAV,
-    /// this method preserves every classpath a GAV appears in.
-    ///
-    /// Configuration names are normalized by stripping the `"Classpath"` suffix,
-    /// so `"compileClasspath"` becomes `"compile"`, `"testRuntimeClasspath"`
-    /// becomes `"testRuntime"`, etc.  Names without the suffix are kept as-is.
-    pub fn classpaths_by_gav(
-        &self,
-    ) -> std::collections::HashMap<String, std::collections::BTreeSet<String>> {
-        let mut map: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
-            std::collections::HashMap::new();
-        for module in &self.modules {
-            for config in &module.configurations {
-                let classpath = config
-                    .name
-                    .strip_suffix("Classpath")
-                    .unwrap_or(&config.name)
-                    .to_string();
-                for dep in &config.dependencies {
-                    map.entry(dep.gav()).or_default().insert(classpath.clone());
-                }
-            }
+    /// An empty manifest, useful for exports without JVM projects.
+    pub fn empty() -> Self {
+        Self {
+            gradle_version: String::new(),
+            extraction_timestamp: String::new(),
+            artifacts: Vec::new(),
+            classpaths: BTreeMap::new(),
+            failures: Vec::new(),
         }
-        map
     }
 
-    /// Collect all unique dependencies across all modules/configurations.
-    pub fn all_dependencies(&self) -> Vec<&DependencyInfo> {
-        use std::collections::HashSet;
-        let mut seen = HashSet::new();
-        let mut result = Vec::new();
-        for module in &self.modules {
-            for config in &module.configurations {
-                for dep in &config.dependencies {
-                    let gav = dep.gav();
-                    if seen.insert(gav) {
-                        result.push(dep);
-                    }
-                }
-            }
+    /// Load the manifest from a project directory.
+    pub fn load(project_dir: &Path) -> anyhow::Result<Self> {
+        let path = project_dir.join(".classpath-surfer").join(MANIFEST_FILE);
+        let json = std::fs::read_to_string(&path)?;
+        Ok(serde_json::from_str(&json)?)
+    }
+
+    /// Return every known classpath, including failed resolutions, in stable order.
+    pub fn classpath_names(&self) -> BTreeSet<&str> {
+        self.classpaths
+            .keys()
+            .map(String::as_str)
+            .chain(self.failures.iter().map(|f| f.classpath.as_str()))
+            .collect()
+    }
+
+    /// Select artifact indices for an exact Gradle classpath.
+    ///
+    /// Without a classpath, every artifact is selected. Any recorded resolution
+    /// failure makes that selection fail closed instead of returning partial data.
+    pub fn select_artifacts(&self, classpath: Option<&str>) -> anyhow::Result<Vec<usize>> {
+        let relevant_failures: Vec<_> = self
+            .failures
+            .iter()
+            .filter(|failure| classpath.is_none_or(|name| name == failure.classpath))
+            .collect();
+        if !relevant_failures.is_empty() {
+            let details = relevant_failures
+                .iter()
+                .map(|failure| format!("  {}: {}", failure.classpath, failure.cause))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(CliError::general(
+                "CLASSPATH_RESOLUTION_FAILED",
+                format!(
+                    "Gradle could not resolve the requested classpath{}:\n{details}\n\
+                     Fix the dependency resolution and run `classpath-surfer sync`.",
+                    if classpath.is_some() { "" } else { "s" }
+                ),
+            )
+            .with_suggested_command("classpath-surfer sync")
+            .into());
         }
-        result
+
+        if let Some(name) = classpath {
+            let Some(indices) = self.classpaths.get(name) else {
+                let valid = self
+                    .classpath_names()
+                    .into_iter()
+                    .map(|known| format!("  {known}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(CliError::usage(
+                    "UNKNOWN_CLASSPATH",
+                    format!(
+                        "Unknown classpath '{name}'.\nValid classpaths:\n{}",
+                        if valid.is_empty() {
+                            "  (none)".to_string()
+                        } else {
+                            valid
+                        }
+                    ),
+                )
+                .into());
+            };
+            return Ok(indices.clone());
+        }
+
+        Ok((0..self.artifacts.len()).collect())
+    }
+
+    /// Return selected artifacts in manifest order.
+    pub fn selected_artifacts(
+        &self,
+        classpath: Option<&str>,
+    ) -> anyhow::Result<Vec<&ArtifactInfo>> {
+        Ok(self
+            .select_artifacts(classpath)?
+            .into_iter()
+            .map(|index| &self.artifacts[index])
+            .collect())
+    }
+
+    /// Find an artifact by its exact JAR path string.
+    pub fn artifact_by_jar(&self, jar: &str) -> Option<&ArtifactInfo> {
+        self.artifacts
+            .iter()
+            .find(|artifact| artifact.jar_key() == jar)
     }
 }

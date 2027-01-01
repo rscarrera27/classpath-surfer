@@ -1,6 +1,4 @@
-//! Handler for the `deps` subcommand.
-//!
-//! Lists indexed dependencies (GAV coordinates) with their symbol counts.
+//! Handler for `deps`.
 
 use std::path::Path;
 
@@ -9,79 +7,43 @@ use anyhow::Result;
 use crate::index::reader::IndexReader;
 use crate::model::{DepInfo, DepsOutput};
 
-/// List indexed dependencies, optionally filtered by a glob pattern and/or classpath.
+/// List dependency artifacts by GAV substring/glob and exact classpath.
 pub fn run(
     project_dir: &Path,
     query: Option<&str>,
     classpath: Option<&str>,
     limit: usize,
-    offset: usize,
 ) -> Result<DepsOutput> {
-    super::require_index(project_dir)?;
-
-    let index_dir = project_dir.join(".classpath-surfer/index");
-    let reader = IndexReader::open(&index_dir)?;
-    let all_gavs = reader.list_gavs()?;
-
-    // Load manifest for classpath info
-    let manifest_path = project_dir.join(".classpath-surfer/classpath-manifest.json");
-    let classpath_map = if manifest_path.exists() {
-        let content = std::fs::read_to_string(&manifest_path)?;
-        let manifest: crate::manifest::ClasspathManifest = serde_json::from_str(&content)?;
-        manifest.classpaths_by_gav()
-    } else {
-        std::collections::HashMap::new()
-    };
-
-    let filtered: Vec<&(String, usize)> = if let Some(pattern) = query {
-        all_gavs
-            .iter()
-            .filter(|(gav, _)| super::matches_glob_pattern(gav, pattern))
-            .collect()
-    } else {
-        all_gavs.iter().collect()
-    };
-
-    // Apply classpath filter
-    let filtered: Vec<&(String, usize)> = if let Some(classpath_filter) = classpath {
-        filtered
-            .into_iter()
-            .filter(|(gav, _)| {
-                classpath_map
-                    .get(gav.as_str())
-                    .is_some_and(|classpaths| classpaths.contains(classpath_filter))
-            })
-            .collect()
-    } else {
-        filtered
-    };
-
-    let total_count = filtered.len();
-    let page: Vec<DepInfo> = filtered
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|(gav, count)| {
-            let classpaths: Vec<String> = classpath_map
-                .get(gav.as_str())
-                .map(|s| s.iter().cloned().collect())
-                .unwrap_or_default();
-            DepInfo {
-                gav: gav.clone(),
-                symbol_count: *count,
-                classpaths,
+    let manifest = super::require_manifest(project_dir)?;
+    let mut artifacts = manifest.selected_artifacts(classpath)?;
+    artifacts.sort_by(|a, b| (&a.gav, &a.jar_path).cmp(&(&b.gav, &b.jar_path)));
+    artifacts.retain(|artifact| {
+        query.is_none_or(|pattern| {
+            if pattern.contains('*') || pattern.contains('?') {
+                crate::model::matches_glob_pattern(&artifact.gav, pattern)
+            } else {
+                artifact.gav.contains(pattern)
             }
         })
-        .collect();
+    });
 
-    let has_more = offset + page.len() < total_count;
-
+    let total_count = artifacts.len();
+    let reader = IndexReader::open(&project_dir.join(".classpath-surfer/index"))?;
+    let mut dependencies = Vec::with_capacity(artifacts.len().min(limit));
+    for artifact in artifacts.into_iter().take(limit) {
+        let jar = artifact.jar_key();
+        dependencies.push(DepInfo {
+            gav: artifact.gav.clone(),
+            symbol_count: reader.count_symbols_for_jar(&jar)?,
+            jar,
+        });
+    }
     Ok(DepsOutput {
-        query: query.map(|s| s.to_string()),
+        query: query.map(str::to_string),
+        classpath: classpath.map(str::to_string),
         total_count,
-        offset,
         limit,
-        has_more,
-        dependencies: page,
+        has_more: dependencies.len() < total_count,
+        dependencies,
     })
 }

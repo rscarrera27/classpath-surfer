@@ -15,27 +15,26 @@ pub const DEFAULT_CONFIGURATIONS: &[&str] = &["compileClasspath", "runtimeClassp
 
 /// Per-project configuration stored in `.classpath-surfer/config.json`.
 ///
-/// All fields can also be overridden via CLI flags or environment variables
-/// (e.g. `--decompiler`, `JAVA_HOME`).
+/// CLI lookup options are intentionally limited to selection and output;
+/// decompiler and Gradle behavior is configured only in this file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Decompiler backend to use when no source JAR is available.
-    /// Defaults to [`Decompiler::Cfr`]. Also settable via `--decompiler`.
+    /// Defaults to [`Decompiler::Cfr`].
     #[serde(default = "default_decompiler")]
     pub decompiler: Decompiler,
     /// Path to the decompiler JAR. When `None`, the tool looks for `CFR_JAR` or
-    /// `VINEFLOWER_JAR` environment variables. Also settable via `--decompiler-jar`.
+    /// `VINEFLOWER_JAR` environment variables.
     pub decompiler_jar: Option<PathBuf>,
     /// Gradle configurations to resolve (e.g. `compileClasspath`, `runtimeClasspath`).
-    /// Also settable via `--configurations`.
     #[serde(default = "default_configurations")]
     pub configurations: Vec<String>,
     /// Never decompile — fail if no source JAR is available.
-    /// Defaults to `false`. Also settable via `--no-decompile`.
+    /// Defaults to `false`.
     #[serde(default)]
     pub no_decompile: bool,
     /// Timeout in seconds for Gradle execution.
-    /// Defaults to 300 (5 minutes). Also settable via `--timeout`.
+    /// Defaults to 300 (5 minutes).
     #[serde(default)]
     pub gradle_timeout: Option<u64>,
 }

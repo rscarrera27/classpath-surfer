@@ -65,102 +65,58 @@ fn copy_fixture_project(temp: &Path) -> PathBuf {
     project_dir
 }
 
-fn default_configurations() -> Vec<String> {
-    vec![
-        "compileClasspath".to_string(),
-        "runtimeClasspath".to_string(),
-    ]
-}
-
 fn bench_refresh(c: &mut Criterion) {
     let Some(java_home) = get_java_home("21") else {
-        eprintln!("JDK 21 not available, skipping refresh benchmarks");
+        eprintln!("JDK 21 not available, skipping sync benchmarks");
         return;
     };
-
-    let mut group = c.benchmark_group("refresh");
+    let mut group = c.benchmark_group("sync");
     group.sample_size(10);
     group.measurement_time(Duration::from_secs(120));
 
-    // Full refresh: clean state → init → refresh
     group.bench_function("full", |b| {
         b.iter_with_setup(
             || {
                 let temp = tempfile::tempdir().unwrap();
                 let project_dir = copy_fixture_project(temp.path());
-                cli::init::run(&project_dir).unwrap();
                 (temp, project_dir)
             },
             |(_temp, project_dir)| {
-                let configs = default_configurations();
-                cli::refresh::run_with_java_home(
-                    &project_dir,
-                    &configs,
-                    true,
-                    Some(&java_home),
-                    300,
-                )
-                .unwrap();
+                cli::sync::run_with_java_home(&project_dir, true, Some(&java_home)).unwrap();
             },
         );
     });
 
-    // Incremental refresh: one dependency removed, re-refresh
     group.bench_function("incremental", |b| {
         b.iter_with_setup(
             || {
                 let temp = tempfile::tempdir().unwrap();
                 let project_dir = copy_fixture_project(temp.path());
-                cli::init::run(&project_dir).unwrap();
-                let configs = default_configurations();
-                cli::refresh::run_with_java_home(
-                    &project_dir,
-                    &configs,
-                    true,
-                    Some(&java_home),
-                    300,
-                )
-                .unwrap();
-                // Remove gson to trigger incremental diff
+                cli::sync::run_with_java_home(&project_dir, true, Some(&java_home)).unwrap();
                 let app_build = project_dir.join("app/build.gradle");
                 let content = std::fs::read_to_string(&app_build).unwrap();
-                let new_content = content
+                let updated = content
                     .lines()
-                    .filter(|l| !l.contains("gson"))
+                    .filter(|line| !line.contains("gson"))
                     .collect::<Vec<_>>()
                     .join("\n");
-                std::fs::write(&app_build, new_content).unwrap();
-                (temp, project_dir, configs)
+                std::fs::write(&app_build, updated).unwrap();
+                (temp, project_dir)
             },
-            |(_temp, project_dir, configs)| {
-                cli::refresh::run_with_java_home(
-                    &project_dir,
-                    &configs,
-                    false,
-                    Some(&java_home),
-                    300,
-                )
-                .unwrap();
+            |(_temp, project_dir)| {
+                cli::sync::run_with_java_home(&project_dir, false, Some(&java_home)).unwrap();
             },
         );
     });
 
-    // Noop refresh: already up-to-date, no changes
     group.bench_function("noop", |b| {
-        // Setup once: create indexed project
         let temp = tempfile::tempdir().unwrap();
         let project_dir = copy_fixture_project(temp.path());
-        cli::init::run(&project_dir).unwrap();
-        let configs = default_configurations();
-        cli::refresh::run_with_java_home(&project_dir, &configs, true, Some(&java_home), 300)
-            .unwrap();
-
+        cli::sync::run_with_java_home(&project_dir, true, Some(&java_home)).unwrap();
         b.iter(|| {
-            cli::refresh::run_with_java_home(&project_dir, &configs, false, Some(&java_home), 300)
-                .unwrap();
+            cli::sync::run_with_java_home(&project_dir, false, Some(&java_home)).unwrap();
         });
     });
-
     group.finish();
 }
 

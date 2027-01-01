@@ -396,6 +396,8 @@ pub struct SymbolDoc {
 pub struct SearchResult {
     /// Maven GAV coordinates of the dependency containing this symbol.
     pub gav: String,
+    /// Binary JAR containing this symbol.
+    pub jar: String,
     /// Whether this symbol is a class, method, or field.
     pub symbol_kind: SymbolKind,
     /// Fully qualified name of the symbol.
@@ -412,9 +414,6 @@ pub struct SearchResult {
     /// Source language detected from the classfile SourceFile attribute.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_language: Option<SourceLanguage>,
-    /// Classpaths that include this symbol's dependency
-    /// (e.g. `["compile", "runtime"]`).
-    pub classpaths: Vec<String>,
 }
 
 impl SearchResult {

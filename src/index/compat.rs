@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// Increment when existing documents or exported classpaths must be rebuilt.
 /// Independent of the package version. Releases before versioning have no marker.
-pub const INDEX_VERSION: u32 = 1;
+pub const INDEX_VERSION: u32 = 2;
 
 /// Missing or invalid markers require a full rebuild.
 pub(crate) fn stored_version(index_dir: &Path) -> std::io::Result<Option<u32>> {
@@ -31,6 +31,7 @@ pub(crate) fn record_version(index_dir: &Path) -> std::io::Result<()> {
 /// to detect outdated indexes that need rebuilding.
 pub const REQUIRED_FIELDS: &[&str] = &[
     "gav",
+    "jar",
     "symbol_kind",
     "fqn",
     "simple_name",
@@ -41,7 +42,6 @@ pub const REQUIRED_FIELDS: &[&str] = &[
     "access_level",
     "source",
     "source_language",
-    "classpaths",
     "simple_name_rev",
     "package_rev",
 ];

@@ -2,42 +2,43 @@
 
 # classpath-surfer
 
-**Fast dependency symbol search for Gradle Java/Kotlin projects**
+**Classpath-accurate dependency symbol search for coding agents**
 
 [![CI](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml/badge.svg)](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org/)
 
-Index every class, method, and field from your resolved classpath,<br>
-then search them instantly — from the CLI or directly inside [Claude Code](https://claude.ai/claude-code).
+Index classes, methods, and fields from resolved Gradle classpaths,<br>
+then find symbols and read their source through an agent-first CLI or [Claude Code](https://claude.ai/claude-code).
 
 [English](README.md) | [한국어](README_ko.md)
-
-<!-- TODO: Add demo GIF here — record TUI search + show with asciinema + agg -->
 
 </div>
 
 > [!WARNING]
-> This project is in **alpha** stage. APIs, CLI flags, index format, and configuration schema are subject to breaking changes without notice. Use at your own risk and expect rough edges. Bug reports and feedback are very welcome!
+> This project is in **alpha**. APIs, CLI flags, index formats, and configuration schemas may change without backward compatibility. Bug reports and feedback are welcome.
 
 ---
 
 ## Why
 
-Coding agents (like Claude Code) working on Gradle Java/Kotlin projects repeatedly struggle with external library symbols — blindly crawling `~/.gradle/caches/`, accessing artifacts outside the actual classpath, decompiling classes when source JARs exist, and rediscovering this fragile workflow from scratch every time.
+Coding agents working on Gradle Java/Kotlin projects often crawl `~/.gradle/caches/`, read artifacts that are not on the project's classpath, or decompile classes even when source JARs exist. In a multi-project build, the same library can also resolve to different versions in different projects.
 
-**classpath-surfer** solves this by building a local [Tantivy](https://github.com/quickwit-oss/tantivy) full-text index over all symbols in your resolved classpath. Agents (and humans) can search symbols and read source code instantly.
+**classpath-surfer** builds a local [Tantivy](https://github.com/quickwit-oss/tantivy) index from the JARs in your resolved classpaths. It records each exact Gradle project/configuration pair, so an agent can search and read the version that a particular project actually uses.
+
+Version **0.10.0** is designed for coding agents and automation only. It has four commands, compact text output by default, and structured JSON with `--json`.
 
 ## Features
 
 | | Feature | Description |
 |---|---------|-------------|
-| :mag: | **Symbol search** | Smart search with auto FQN detection, CamelCase token splitting, and prefix matching — filter by kind, dependency, access level, or classpath |
-| :zap: | **Fast indexing** | Auto-extract Gradle project classpath and index all symbols in seconds with parallel JAR parsing via rayon; incremental updates via GAV-level diff |
-| :globe_with_meridians: | **Kotlin signatures** | Decode `@kotlin.Metadata` protobuf to display native Kotlin signatures like `suspend fun` and `data class` |
-| :package: | **JVM-language agnostic** | Java, Kotlin, Scala, Groovy, Clojure — search symbols from dependencies written in any JVM language |
-| :page_facing_up: | **Source code lookup** | Auto-focus on a symbol with surrounding context; source JARs when available, otherwise on-demand CFR/Vineflower decompilation — Kotlin shows original `.kt` source with a secondary decompiled Java view |
-| :robot: | **AI agent integration** | `--agentic` JSON output with classified exit codes for any AI agent; optional Claude Code plugin for slash-command skills |
+| :mag: | **Symbol search** | Find symbols by name, FQN, or glob; filter by kind, dependency, access level, and exact classpath |
+| :dart: | **Classpath-accurate versions** | Select a Gradle project path and configuration such as `:app:runtimeClasspath`, rather than a build-wide `compile` or `runtime` label |
+| :zap: | **Safe synchronization** | First-time setup, incremental updates, fresh no-op checks, and explicit full rebuilds through one `sync` command |
+| :globe_with_meridians: | **Kotlin signatures** | Decode `@kotlin.Metadata` protobuf to display native Kotlin signatures such as `suspend fun` and `data class` |
+| :package: | **JVM-language agnostic** | Read symbols from dependencies written in Java, Kotlin, Scala, Groovy, Clojure, and other JVM languages |
+| :page_facing_up: | **Bounded source lookup** | Read source JARs when available, otherwise decompile with CFR or Vineflower; class and member output is bounded by default |
+| :robot: | **Agent-first output** | Stable, pipe-friendly text with data on stdout and diagnostics on stderr; optional JSON and classified exit codes |
 
 ## Quick Start
 
@@ -50,202 +51,210 @@ Coding agents (like Claude Code) working on Gradle Java/Kotlin projects repeated
 brew install rscarrera27/tap/classpath-surfer
 ```
 
-The binary is also installed as **`cpsurf`** — a short alias you can use anywhere in place of `classpath-surfer`:
+The binary is also installed as **`cpsurf`**, which can be used anywhere in place of `classpath-surfer`:
 
 ```bash
-cpsurf search symbol ImmutableList   # same as: classpath-surfer search symbol ImmutableList
+cpsurf find ImmutableList   # same as: classpath-surfer find ImmutableList
 ```
 
-### Set up a project
+### Set up or update a project
 
 ```bash
 cd your-gradle-project
-classpath-surfer index init      # writes config, Gradle init script, then runs initial refresh
-
-# Verify the index was built
-classpath-surfer index status
-# → 38 dependencies, 77,219 symbols indexed, 2.1 MB on disk
+classpath-surfer sync
 ```
 
-The exporter disables Gradle’s configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
+`sync` handles first-time setup, writes the Gradle init script and default configuration when needed, resolves classpaths, and updates the symbol index. If everything is fresh, it is a no-op and does not run Gradle.
 
-If the initial export fails, `index init` exits with an error. Fix the Gradle error and retry with `classpath-surfer index refresh`.
+Only `sync` resolves classpaths with Gradle. `find`, `show`, and `deps` never start Gradle automatically. If the index is missing or stale, they fail with a message telling you to run `classpath-surfer sync`.
 
-### Upgrade an existing project
+The exporter disables Gradle's configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
 
-**Every index built before 0.7.0** lacks a format version. After upgrading the CLI, run these commands once in each project root.
+Gradle resolution failures are recorded and reported by `sync`; they are not silently treated as empty classpaths. Selecting a classpath that failed to resolve is an error.
+
+### Upgrade to 0.10.0
+
+0.10.0 changes the CLI and index format. After upgrading, rebuild the index once in each project root:
 
 ```bash
-classpath-surfer index refresh
-classpath-surfer index status
+classpath-surfer sync --rebuild
 ```
 
-The first refresh rebuilds the entire index even if dependencies are unchanged. You can omit `--force` and skip `index clean`. Check for `Index version: 1` and `Stale: no`. Future CLI releases can reuse the index while its format version stays the same.
+Use `sync --rebuild` whenever you explicitly need a full rebuild, even if the dependency inputs appear unchanged.
 
-In `index status --agentic`, `index_version` is the stored integer or `null` for an unversioned index. `required_index_version` is the format the CLI expects. If they differ, search and source lookup return `INDEX_OUTDATED`. Run `index refresh` and retry the original command.
+## CLI
 
-### Find a symbol
+```text
+classpath-surfer find [NAME]   [--classpath] [--dependency] [--kind] [--access] [--limit]
+classpath-surfer show <FQN>    [--classpath] [--dependency] [--lines <START:END>]
+classpath-surfer deps [NAME]   [--classpath] [--limit]
+classpath-surfer sync          [--rebuild]
 
-```bash
-# Search by name
-classpath-surfer search symbol ImmutableList
-
-# CamelCase token matching — finds ImmutableList, ImmutableMap, ImmutableSet, etc.
-classpath-surfer search symbol Immutable
-
-# Find coroutine launchers in kotlinx-coroutines
-classpath-surfer search symbol launch --type method --dependency "org.jetbrains.kotlinx:*"
-
-# List all symbols in a specific dependency
-classpath-surfer search symbol --dependency "com.google.guava:guava:*"
-
-# Glob search for HTTP client classes
-classpath-surfer search symbol "Http*Client" --type class
-
-# Filter by classpath (compile, runtime, testCompile, testRuntime, ...)
-classpath-surfer search symbol Annotation --type class --classpath compile
-
-# FQN-like queries are auto-detected
-classpath-surfer search symbol com.google.common.collect.ImmutableList
+Global:                        [--project-dir] [--json]
 ```
 
-### Read the source
+| Command | Purpose |
+|---------|---------|
+| `find` | Find symbols by name, FQN, or glob. With no `NAME`, list symbols allowed by the filters |
+| `show` | Print source for one fully qualified symbol |
+| `deps` | List dependencies, one GAV per line. `NAME` matches a substring or glob |
+| `sync` | Resolve classpaths and update the index; do nothing when fresh |
+
+`--project-dir <PATH>` selects the Gradle project directory. `--json` selects structured JSON output. These are the only global options; text is the default everywhere.
+
+### Select the exact classpath
+
+A classpath belongs to one Gradle project and one configuration. Pass that exact pair to `--classpath`:
 
 ```bash
-# Show source — auto-focuses on the symbol with 25 lines of context
+classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath
+classpath-surfer deps httpclient --classpath :app:compileClasspath
+```
+
+The value uses Gradle's own notation: project path followed by configuration name. An exact classpath identifies the dependency versions resolved for that project and configuration, avoiding a same-named class from another project's version.
+
+Without `--classpath`, commands cover **all collected classpaths** in the build. This is useful for broad discovery, but the same FQN can occur in multiple dependency versions.
+
+An unknown classpath is an error that lists the valid classpaths for the project. A classpath that Gradle failed to resolve is also an error, not an empty result.
+
+### Find symbols
+
+```bash
+# Search by simple name
+classpath-surfer find ImmutableList
+
+# CamelCase token matching finds ImmutableList, ImmutableMap, ImmutableSet, etc.
+classpath-surfer find Immutable
+
+# Search an FQN or FQN glob
+classpath-surfer find com.google.common.collect.ImmutableList
+classpath-surfer find "com.google.common.collect.Immutable*"
+
+# Combine filters with AND
+classpath-surfer find launch --kind method --dependency "org.jetbrains.kotlinx:*"
+classpath-surfer find "Http*Client" --kind class --access public
+
+# List symbols in a dependency without a NAME query
+classpath-surfer find --dependency "com.google.guava:guava:*"
+
+# Keep agent context and script input bounded
+classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath --kind class --limit 20
+```
+
+`--dependency` narrows results by GAV pattern, `--kind` by symbol kind, and `--access` by access level. All supplied filters are combined with AND.
+
+Text output contains one tab-separated result per line. The columns are **FQN**, **GAV**, **kind**, and **signature**, in that order. The first two columns can be passed directly to `show`:
+
+```bash
+classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath --kind class |
+  while IFS=$'\t' read -r fqn gav _; do
+    classpath-surfer show "$fqn" --dependency "$gav"
+  done
+```
+
+### Show source
+
+```bash
+# A class: up to 200 lines, starting at its declaration
 classpath-surfer show com.google.common.collect.ImmutableList
+
+# A method or field: 25 lines on each side of the member
 classpath-surfer show com.google.common.collect.ImmutableList.of
 
-# Widen context / show the full file
-classpath-surfer show com.google.common.collect.ImmutableList --context 50
-classpath-surfer show com.google.common.collect.ImmutableList --full
+# Read an explicit source-file range
+classpath-surfer show com.google.common.collect.ImmutableList --lines 201:400
 
-# Kotlin sources display original .kt files (suspend fun, data class, etc.)
-classpath-surfer show kotlinx.coroutines.CoroutineScope
+# Restrict the lookup to one dependency version and one exact classpath
+classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker \
+  --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.1.0 \
+  --classpath :app:runtimeClasspath
 ```
 
-If a `-sources.jar` is available it will be used; otherwise the class is decompiled with CFR (default) or Vineflower.
+`show` uses a source JAR when available and otherwise decompiles with CFR (the default) or Vineflower. Kotlin source is shown as Kotlin when it is available.
 
-### Browse dependencies
+`show` combines `--classpath` and `--dependency` with AND and never guesses between candidates:
+
+- **One match:** print its source.
+- **No match:** return a not-found error.
+- **Several matches:** return an ambiguity error with a runnable command for each candidate.
+
+For example, a build-wide lookup can find two versions:
+
+```text
+error: 2 dependencies contain io.github.resilience4j.circuitbreaker.CircuitBreaker
+  classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.1.0
+  classpath-surfer show io.github.resilience4j.circuitbreaker.CircuitBreaker --dependency io.github.resilience4j:resilience4j-circuitbreaker:2.2.0
+```
+
+Choose the intended GAV, or narrow the original query with an exact `--classpath`, and run the corresponding command.
+
+### List dependencies
 
 ```bash
-# List indexed dependencies with symbol counts and classpaths
-classpath-surfer search dep
+# Every indexed dependency, one GAV per line
+classpath-surfer deps
 
-# Filter by GAV pattern
-classpath-surfer search dep "io.netty:*"
+# Substring match
+classpath-surfer deps httpclient
 
-# Show only runtime dependencies
-classpath-surfer search dep --classpath runtime
+# Glob match
+classpath-surfer deps "io.netty:*"
+
+# Only dependencies on one exact classpath
+classpath-surfer deps --classpath :app:runtimeClasspath --limit 50
 ```
 
-### Browse packages
+### JSON and automation
+
+Use the global `--json` flag when structured output is easier to consume than text:
 
 ```bash
-# List indexed Java packages with symbol counts
-classpath-surfer search pkg
-
-# Filter by package pattern
-classpath-surfer search pkg "com.google.*"
-
-# Packages from a specific dependency
-classpath-surfer search pkg --dependency "com.google.code.gson:gson:*"
-
-# Filter by classpath
-classpath-surfer search pkg --classpath compile
+classpath-surfer --json find CircuitBreaker --classpath :app:runtimeClasspath --limit 20
+classpath-surfer --json show com.google.common.collect.ImmutableList --lines 1:200
+classpath-surfer --project-dir /path/to/gradle-project deps guava
 ```
 
-Package searches return an empty list when nothing matches. After a refresh, dependencies and packages with no remaining symbols disappear from the browser.
+Only data goes to stdout. Diagnostics, match-count summaries, and truncation notices go to stderr. Result ordering is stable, and closing a pipe early does not cause a broken-pipe panic.
 
-### AI agent / script integration
-
-```bash
-# All commands support --agentic for structured JSON output
-classpath-surfer search symbol ImmutableList --agentic
-classpath-surfer show com.google.common.collect.ImmutableList --agentic
-
-# Non-TTY automatically outputs plain text (pipe-friendly)
-classpath-surfer search symbol ImmutableList | head
-```
-
-## Commands
-
-| Command | Description |
-|---------|-------------|
-| `search symbol <query>` | Search for symbols in the index |
-| `search dep [pattern]` | List indexed dependencies with symbol counts |
-| `search pkg [pattern]` | List indexed Java packages |
-| `show <fqn>` | Display source code for a symbol (focuses on the target symbol by default) |
-| `index init` | Install Gradle init script, default config, and run initial refresh |
-| `index refresh` | Extract classpath via Gradle and build/update the symbol index (skips Gradle when fresh; use `--force` to override) |
-| `index status` | Check the index format version, freshness, dependency and symbol counts, and disk usage |
-| `index clean` | Remove index data |
-| `--agentic` | Global flag: emit structured JSON output for AI agents and scripts |
-
-## Performance
-
-Benchmarked on Macbook Pro 2023(M2 Pro, 32GB) with a 42-dependency project (156,116 symbols including Guava, Spring Core, Ktor, kotlinx-coroutines, OkHttp, and more):
-
-### Search latency
-
-| Query type | Latency |
+| Exit code | Meaning |
 |-----------|---------|
-| Simple keyword (`ImmutableList`) | **872 µs** |
-| FQN exact match | **14 µs** |
-| Glob (`Immutable*`) | **476 µs** |
-| With type filter | **848 µs** |
-| With dependency filter | **873 µs** |
-
-### Indexing speed
-
-| Operation | Time |
-|-----------|------|
-| Full refresh (42 deps, 156K symbols) | **1.88 s** |
-| Incremental refresh (1 dep removed) | **638 ms** |
-| No-op refresh (up to date) | **177 µs** |
-
-<details>
-<summary>Reproduce these benchmarks</summary>
-
-```bash
-cargo bench --bench search
-cargo bench --bench refresh
-```
-
-</details>
+| 0 | Success. `find` and `deps` also return 0 when they have no results |
+| 1 | General failure |
+| 2 | Usage error, such as invalid arguments |
+| 3 | Not found, including a missing or stale index or a `show` symbol with no match |
 
 ## How It Works
 
 ```mermaid
 graph TD
-    A["Gradle project\n(gradlew)"] -- "init script injects\nclasspathSurferExport task" --> B["classpath-manifest.json"]
-    B --> C1["JAR #1"]
-    B --> C2["JAR #2"]
-    B --> CN["JAR #N"]
-    C1 -- "cafebabe .class\n+ Kotlin metadata" --> D
-    C2 -- "parse symbols" --> D
-    CN --> D
-    D["Tantivy full-text index\nFQN · name · camelCase tokens"]
-    D --> E1["search\n(TUI / plain / JSON)"]
-    D --> E2["show\n(source)"]
-    D --> E3["status\n(staleness)"]
+    A["sync\nGradle init script"] --> B[".classpath-surfer/manifest.json"]
+    B --> B1["artifacts: JAR + source JAR"]
+    B --> B2["classpaths: exact project/configuration"]
+    B --> B3["failures: resolution errors"]
+    B1 --> C["cafebabe .class parsing\n+ Kotlin metadata"]
+    C --> D["Tantivy symbol index\nFQN · name · kind · signature · JAR"]
+    B2 --> E["classpath-aware filtering"]
+    D --> E
+    E --> F1["find / deps"]
+    E --> F2["show\nsource JAR or decompiler"]
 ```
 
-1. **Extract** — Gradle resolves `compileClasspath` and `runtimeClasspath` for JVM modules in the main build and builds included via `includeBuild`. Only module exports from the current run are merged into `classpath-manifest.json`.
-2. **Parse** — Each JAR is opened with the `cafebabe` crate. Every `.class` file is parsed to extract class names, methods, fields, descriptors, and access flags. For Kotlin classes, the `@kotlin.Metadata` annotation is decoded via protobuf (prost) to produce Kotlin-native signatures. The `SourceFile` attribute is used to detect the source language.
-3. **Index** — Extracted symbols are written into a Tantivy index with fields for FQN, simple name, camelCase-split tokens, kind, signature, and GAV.
-4. **Search** — Tantivy applies the classpath filter before counting matches and selecting a page of results.
-5. **Staleness** — The CLI checks the index version first, then the root lockfile hash and build-file timestamps across participating projects. When inputs change, `index refresh` resolves dependencies again and updates the index incrementally.
+1. **Resolve** — `sync` collects the configured Gradle configurations for JVM modules in the main build and included builds. Source JARs are requested for exact dependency versions with `ArtifactResolutionQuery`.
+2. **Record** — The manifest lists each artifact once and maps every exact project/configuration classpath to its ordered JAR list. Resolution failures are recorded explicitly.
+3. **Parse and index** — Each unique JAR is parsed for class names, methods, fields, descriptors, access flags, and Kotlin metadata. Symbols refer to their JAR; classpath membership stays in the manifest.
+4. **Query** — `--classpath` selects the JAR list for that exact project/configuration before symbols are filtered. Without it, queries span all collected classpaths.
+5. **Update safely** — Staleness checks include lockfiles, project build files, and convention plugin scripts from included builds. Updates identify artifacts by JAR rather than GAV alone, delete a JAR's old symbols before reindexing it, and replace the manifest only after the index commits.
 
 ## Claude Code Integration
 
-classpath-surfer ships as a [Claude Code plugin](https://claude.ai/claude-code) with three skills that mirror CLI commands:
+classpath-surfer ships as a [Claude Code plugin](https://claude.ai/claude-code) with one `/classpath-surfer` skill covering all four commands:
 
-| Skill | Usage |
-|-------|-------|
-| `/search-classpath <query>` | Search for symbols, dependencies, or packages |
-| `/show-classpath-source <fqn>` | Show source code for a fully qualified symbol |
-| `/classpath-index [action]` | Manage the symbol index (init, refresh, status, clean) |
+```text
+/classpath-surfer find CircuitBreaker --classpath :app:runtimeClasspath
+/classpath-surfer show com.google.common.collect.ImmutableList --lines 1:200
+/classpath-surfer deps guava
+/classpath-surfer sync
+```
 
 ### Install the plugin
 
@@ -255,11 +264,11 @@ classpath-surfer ships as a [Claude Code plugin](https://claude.ai/claude-code) 
 /plugin install classpath-surfer
 ```
 
-This lets Claude Code discover and read dependency APIs without you having to look them up manually.
+The skill helps Claude Code select exact classpaths, keep output bounded, disambiguate versions, and avoid running Gradle unless synchronization was requested.
 
 ## Configuration
 
-`classpath-surfer index init` creates `.classpath-surfer/config.json` if it is missing. Existing settings are preserved.
+`sync` creates `.classpath-surfer/config.json` if it is missing and preserves existing settings:
 
 ```json
 {
@@ -274,27 +283,27 @@ This lets Claude Code discover and read dependency APIs without you having to lo
 | Field | Description |
 |-------|-------------|
 | `decompiler` | `"cfr"` or `"vineflower"` |
-| `decompiler_jar` | Explicit path to the decompiler JAR. If unset, reads `CFR_JAR` or `VINEFLOWER_JAR` env var |
-| `configurations` | Gradle configurations to resolve |
-| `no_decompile` | `false` (default). When `true`, fail instead of decompiling if no source JAR |
-| `gradle_timeout` | Gradle execution timeout in seconds. Default: 300 (5 minutes). Also settable via `--timeout` |
+| `decompiler_jar` | Explicit path to the decompiler JAR. If unset, reads `CFR_JAR` or `VINEFLOWER_JAR` |
+| `configurations` | Gradle configuration names to collect for each project |
+| `no_decompile` | Default `false`. When `true`, fail instead of decompiling if no source JAR is available |
+| `gradle_timeout` | Gradle execution timeout in seconds. Default: 300 (5 minutes) |
 
-CLI flags (`--decompiler`, `--configurations`, `--no-decompile`) override config file values when provided.
+Decompiler, source fallback, collected configurations, and Gradle timeout behavior are controlled by this JSON file, not by command-specific CLI flags.
 
 ## Requirements
 
-- **Gradle 7.x, 8.x and 9.x** JVM projects are supported. The CLI uses the project's `gradlew` when available and falls back to `gradle` on `PATH`.
+- **Gradle 7.x, 8.x, and 9.x** JVM projects are supported. The CLI uses the project's `gradlew` when available and falls back to `gradle` on `PATH`.
 - Indexing requires a [JDK compatible with your Gradle version](https://docs.gradle.org/current/userguide/compatibility.html). Decompilation via `show` also uses Java.
 
 ### Compatibility tests
 
 | Gradle | JDKs tested | Coverage |
 |---|---|---|
-| 7.0 | 11 | Composite builds and incremental refresh |
+| 7.0 | 11 | Composite builds and incremental synchronization |
 | 7.6.4 | 17 | Java and Kotlin dependencies |
-| 8.0 | 17 | Composite builds and incremental refresh |
+| 8.0 | 17 | Composite builds and incremental synchronization |
 | 8.5, 8.14 | 17, 21 | Java and Kotlin dependencies |
-| 8.14, 9.9.4 | 21 | Composite builds and incremental refresh |
+| 8.14, 9.9.4 | 21 | Composite builds and incremental synchronization |
 
 [Spring Boot 4](https://docs.spring.io/spring-boot/system-requirements.html) requires Java 17 or later and Gradle 8.x (8.14 or later) or 9.x. The following Kotlin DSL builds use the Boot plugin and its dependency BOM to index Spring MVC and a runtime-only H2 driver.
 
