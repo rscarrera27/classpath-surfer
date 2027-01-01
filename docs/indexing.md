@@ -151,6 +151,6 @@ compute_diff(current_manifest, previous_manifest)
 
 ## 변경 감지
 
-수집할 `configurations`의 SHA-256 해시(`export-config-hash`), lockfile 해시, 참여 프로젝트 빌드 파일의 수정 시각을 비교한다. `gradle.properties`와 wrapper 버전 파일도 추적하며, included build의 convention plugin 스크립트도 포함하여 의존성 버전이 convention plugin에서 바뀐 경우를 감지한다. Decompiler, `no_decompile`, timeout처럼 수집 결과와 무관한 설정은 해시에서 제외한다. 이 검사는 조회 경고에만 사용한다. 환경 변수처럼 추적하지 않는 입력도 있으므로 `sync`는 검사 결과와 관계없이 Gradle을 실행한다.
+`sync`는 `.classpath-surfer/sync-hints.json`에 수집할 `configurations`, `sync_hint_paths`, 외부 프로젝트 루트, 일치한 파일의 경로·크기·수정 시각을 기록한다. 조회 시 이 정보가 달라지면 기존 인덱스가 오래됐을 가능성을 stderr에 알린다. 추적 목록을 지정하면 기본값을 대체하며 `[]`는 파일 검사를 끈다. 로컬 JAR는 필요할 때만 패턴에 넣는다. 실제 동기화에서는 패턴과 무관하게 해석된 로컬 JAR의 크기와 수정 시각을 비교한다.
 
-Exporter, 파서, 인덱서의 동작 변경은 스키마가 그대로여도 기존 문서를 재생성해야 하므로 `INDEX_VERSION`을 올린다. 설정 해시는 프로젝트별 수집 설정 변경을 감지하는 용도이며, 라이브러리 코드의 동작 변경을 대신하지 않는다.
+Exporter, 파서, 인덱서의 동작 변경은 스키마가 그대로여도 기존 문서를 재생성해야 하므로 `INDEX_VERSION`을 올린다. 조회 경고 기준만 바꾸면 기존 인덱스를 재사용할 수 있다.

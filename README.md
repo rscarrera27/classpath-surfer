@@ -2,14 +2,14 @@
 
 # classpath-surfer
 
-**Classpath-accurate dependency symbol search for coding agents**
+**Fast dependency symbol search for Gradle Java/Kotlin projects**
 
 [![CI](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml/badge.svg)](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org/)
 
-Index classes, methods, and fields from resolved Gradle classpaths,<br>
-then find symbols and read their source through an agent-first CLI or [Claude Code](https://claude.ai/claude-code).
+Index classes, methods, and fields from your resolved classpaths once,<br>
+then search locally and read source from the CLI or [Claude Code](https://claude.ai/claude-code).
 
 [English](README.md) | [한국어](README_ko.md)
 
@@ -22,11 +22,11 @@ then find symbols and read their source through an agent-first CLI or [Claude Co
 
 ## Why
 
-Coding agents working on Gradle Java/Kotlin projects often crawl `~/.gradle/caches/`, read artifacts that are not on the project's classpath, or decompile classes even when source JARs exist. In a multi-project build, the same library can also resolve to different versions in different projects.
+Which version of a library does `:app:runtimeClasspath` use? Where is a method declared? A Gradle cache can contain many versions of the same JAR, and different modules can resolve different versions.
 
-**classpath-surfer** builds a local [Tantivy](https://github.com/quickwit-oss/tantivy) index from the JARs in your resolved classpaths. It records each exact Gradle project/configuration pair, so an agent can search and read the version that a particular project actually uses.
+**classpath-surfer** uses [Tantivy](https://github.com/quickwit-oss/tantivy) to index the JARs Gradle resolves for each project and configuration. Search by symbol name, narrow the results to a classpath, and open the matching source. All three lookups run locally without starting Gradle.
 
-`classpath-surfer` is designed for coding agents and automation only. It has four commands, compact text output by default, and structured JSON with `--json`.
+The four-command CLI is designed for coding agents and automation. It returns compact text by default and structured JSON with `--json`.
 
 ## Features
 
@@ -74,7 +74,7 @@ Gradle resolution failures are recorded and reported by `sync`; they are not sil
 
 ### Upgrade to 0.12.0
 
-0.12.0 reads 0.11.0 indexes directly (format 3). Run `classpath-surfer sync` to refresh the index. Older formats rebuild automatically. Reserve `sync --rebuild` for an explicit full rebuild.
+0.12.0 reads 0.11.0 indexes directly (format 3). Run `classpath-surfer sync` once to initialize the new freshness checks and clear the initial warning. Older formats rebuild automatically. Reserve `sync --rebuild` for an explicit full rebuild.
 
 ## CLI
 
@@ -237,7 +237,7 @@ graph TD
 2. **Record** — The manifest lists each artifact once and maps every exact project/configuration classpath to its ordered JAR list. Resolution failures are recorded explicitly.
 3. **Parse and index** — Each unique JAR is parsed for class names, methods, fields, descriptors, access flags, and Kotlin metadata. Symbols refer to their JAR; classpath membership stays in the manifest.
 4. **Query** — `--classpath` selects the JAR list for that exact project/configuration before symbols are filtered. Without it, queries span all collected classpaths.
-5. **Update safely** — Staleness checks include the exported `configurations` hash, lockfiles, Gradle properties and wrapper versions, project build files, and convention plugin scripts from included builds. Exporter, parser, or indexer behavior changes also advance `INDEX_VERSION`, even without a schema change. Updates identify artifacts by JAR rather than GAV alone, delete a JAR's old symbols before reindexing it, and replace the manifest only after the index commits.
+5. **Update safely** — Each sync compares JARs with the previous manifest, deletes obsolete symbols, and publishes the new manifest after the index commit. Format changes trigger an automatic rebuild.
 
 ## Claude Code Integration
 
@@ -258,7 +258,7 @@ classpath-surfer ships as a [Claude Code plugin](https://claude.ai/claude-code) 
 /plugin install classpath-surfer
 ```
 
-After adding, removing, or changing dependencies, the coding agent should run `classpath-surfer sync` once per affected build before the next lookup or handoff. A read-only lookup can report a stale index without starting Gradle.
+After dependency edits, the coding agent runs `classpath-surfer sync` once per affected build before the next lookup or handoff, even without a warning. If a branch switch, an unexpected version, or a missing API raises doubts about the index, the agent can sync and retry even without a warning.
 
 ## Configuration
 
@@ -269,6 +269,16 @@ After adding, removing, or changing dependencies, the coding agent should run `c
   "decompiler": "cfr",
   "decompiler_jar": null,
   "configurations": ["compileClasspath", "runtimeClasspath"],
+  "sync_hint_paths": [
+    "**/*.gradle",
+    "**/*.gradle.kts",
+    "**/gradle.properties",
+    "**/gradle.lockfile",
+    "**/gradle/**/*.toml",
+    "**/gradle/wrapper/gradle-wrapper.properties",
+    "**/buildSrc/src/**",
+    "**/build-logic/src/**"
+  ],
   "no_decompile": false,
   "gradle_timeout": null
 }
@@ -279,10 +289,13 @@ After adding, removing, or changing dependencies, the coding agent should run `c
 | `decompiler` | `"cfr"` or `"vineflower"` |
 | `decompiler_jar` | Explicit path to the decompiler JAR. If unset, reads `CFR_JAR` or `VINEFLOWER_JAR` |
 | `configurations` | Gradle configuration names to collect for each project |
+| `sync_hint_paths` | File paths or globs used for freshness warnings. Omit for the defaults above, supply a list to replace them, or use `[]` to disable file checks. |
 | `no_decompile` | Default `false`. When `true`, fail instead of decompiling if no source JAR is available |
 | `gradle_timeout` | Gradle execution timeout in seconds. Default: 300 (5 minutes) |
 
-Decompiler, source fallback, collected configurations, and Gradle timeout behavior are controlled by this JSON file, not by command-specific CLI flags.
+Patterns are relative to the project root and also apply to external Gradle project roots. Recursive scans skip `.git`, `.gradle`, `.classpath-surfer`, and `build` directories. For local JARs, add `libs/**/*.jar` to the list. For a custom version file, add its path, for example `versions.txt`.
+
+Queries compare file names, sizes, and modification times with the last sync. Changes to `configurations` or the pattern list also produce a warning. A warning never starts Gradle. Run `sync` after editing the list to establish a new baseline.
 
 ## Requirements
 

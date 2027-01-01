@@ -56,13 +56,13 @@ pub fn require_manifest(project_dir: &Path) -> Result<ClasspathManifest> {
             format!("Cannot load {}: {error:#}.", path.display()),
         )
     })?;
-    match staleness::dependencies_changed(project_dir, &manifest) {
+    match staleness::buildfiles::check_build_files(project_dir) {
         Ok(false) => {}
-        Ok(true) => eprintln!(
-            "warning: The index may be stale. Using the last synced index. Run `classpath-surfer sync` to refresh it."
-        ),
+        Ok(true) => {
+            eprintln!("warning: The index may be stale. Run `classpath-surfer sync` to refresh it.")
+        }
         Err(error) => eprintln!(
-            "warning: Cannot check index freshness: {error:#}. Using the last synced index. Run `classpath-surfer sync` to refresh it."
+            "warning: Cannot check index freshness: {error:#}. The index may be stale. Run `classpath-surfer sync` to refresh it."
         ),
     }
     Ok(manifest)

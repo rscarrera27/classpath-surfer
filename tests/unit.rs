@@ -187,7 +187,7 @@ fn convention_script_addition_marks_index_stale() {
 }
 
 #[test]
-fn local_jar_size_or_mtime_changes_mark_index_stale() {
+fn local_jar_hints_are_opt_in_even_for_indexed_artifacts() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     let surfer = project.join(".classpath-surfer");
@@ -218,6 +218,15 @@ fn local_jar_size_or_mtime_changes_mark_index_stale() {
     .unwrap();
     let export = temp.path().join("export");
     std::fs::create_dir(&export).unwrap();
+    classpath_surfer::staleness::writer::update_markers(&project, &export).unwrap();
+    assert!(!classpath_surfer::staleness::is_stale(&project).unwrap());
+    std::fs::write(&jar, b"ignored by default").unwrap();
+    assert!(!classpath_surfer::staleness::is_stale(&project).unwrap());
+    let config = classpath_surfer::config::Config {
+        sync_hint_paths: vec!["**/*.jar".into()],
+        ..Default::default()
+    };
+    config.save(&project).unwrap();
     classpath_surfer::staleness::writer::update_markers(&project, &export).unwrap();
     assert!(!classpath_surfer::staleness::is_stale(&project).unwrap());
     std::fs::write(&jar, b"changed size").unwrap();
@@ -266,8 +275,8 @@ fn export_configuration_changes_mark_index_stale_selectively() {
     std::fs::write(project.join("gradle.properties"), "example=true").unwrap();
     assert!(classpath_surfer::staleness::is_stale(&project).unwrap());
     assert!(
-        classpath_surfer::staleness::buildfiles::BUILD_FILES
-            .contains(&"gradle/wrapper/gradle-wrapper.properties")
+        classpath_surfer::config::DEFAULT_SYNC_HINT_PATHS
+            .contains(&"**/gradle/wrapper/gradle-wrapper.properties")
     );
 }
 
@@ -405,4 +414,87 @@ fn missing_decompiler_suggests_config_and_backend_environment_variable() {
         assert!(message.contains(backend.env_var()));
         assert!(!message.contains("--decompiler-jar"));
     }
+}
+
+#[test]
+fn sync_hint_paths_replace_defaults_and_detect_file_set_changes() {
+    use classpath_surfer::config::{Config, DEFAULT_SYNC_HINT_PATHS};
+    use classpath_surfer::staleness::{buildfiles::check_build_files, writer::update_markers};
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let export = temp.path().join("export");
+    std::fs::create_dir_all(project.join("versions/nested")).unwrap();
+    std::fs::create_dir(&export).unwrap();
+    cli::sync::install(&project).unwrap();
+    let file = project.join(".classpath-surfer/config.json");
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        json["sync_hint_paths"],
+        serde_json::json!(DEFAULT_SYNC_HINT_PATHS)
+    );
+    std::fs::write(&file, "{}").unwrap();
+    let mut config = Config::load(&project).unwrap();
+    assert_eq!(config.sync_hint_paths, DEFAULT_SYNC_HINT_PATHS);
+    let save = || update_markers(&project, &export).unwrap();
+    let changed = || check_build_files(&project).unwrap();
+    save();
+    assert!(!changed());
+    config.sync_hint_paths = vec!["versions/**/*.txt".into(), "../shared.properties".into()];
+    config.save(&project).unwrap();
+    assert!(changed());
+    save();
+    std::fs::write(project.join("gradle.lockfile"), "ignored").unwrap();
+    std::fs::write(project.join("build.gradle"), "ignored").unwrap();
+    assert!(!changed());
+    for path in [
+        project.join("versions/nested/lib.txt"),
+        temp.path().join("shared.properties"),
+    ] {
+        std::fs::write(&path, "v1").unwrap();
+        assert!(changed(), "{}", path.display());
+        save();
+        assert!(!changed());
+        std::fs::write(&path, "v2.0").unwrap();
+        assert!(changed());
+        save();
+        std::fs::remove_file(&path).unwrap();
+        assert!(changed());
+        save();
+    }
+    config.sync_hint_paths.clear();
+    config.save(&project).unwrap();
+    assert!(changed());
+    save();
+    std::fs::write(project.join("versions/version.txt"), "v3").unwrap();
+    assert!(!changed());
+}
+
+#[test]
+fn default_hints_track_external_builds_and_ignore_generated_files() {
+    use classpath_surfer::staleness::{buildfiles::check_build_files, writer::update_markers};
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let external = temp.path().join("other");
+    let export = temp.path().join("export");
+    for dir in [&project, &external, &export] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    cli::sync::install(&project).unwrap();
+    std::fs::write(
+        export.join("projects.json"),
+        serde_json::to_vec(&[&external]).unwrap(),
+    )
+    .unwrap();
+    update_markers(&project, &export).unwrap();
+    for dir in ["build", ".gradle", ".classpath-surfer"] {
+        std::fs::create_dir_all(project.join(dir)).unwrap();
+        std::fs::write(project.join(dir).join("generated.gradle"), "").unwrap();
+    }
+    assert!(!check_build_files(&project).unwrap());
+    std::fs::write(external.join("build.gradle.kts"), "").unwrap();
+    assert!(check_build_files(&project).unwrap());
+    update_markers(&project, &export).unwrap();
+    std::fs::create_dir_all(project.join("app/gradle")).unwrap();
+    std::fs::write(project.join("app/gradle/custom.toml"), "").unwrap();
+    assert!(check_build_files(&project).unwrap());
 }

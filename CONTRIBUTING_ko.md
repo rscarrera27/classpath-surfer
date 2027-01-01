@@ -46,7 +46,7 @@ classpath-surfer는 파이프라인 아키텍처를 따릅니다:
 4. **Tantivy 인덱싱** (`src/index/`) — 심볼을 FQN, 이름, 종류, 시그니처, JAR 식별자와 함께 기록합니다. 정확한 classpath 소속 정보는 모든 심볼에 복제하지 않고 매니페스트에 유지합니다.
 5. **소스 해석** (`src/source/`) — source JAR가 있으면 원본을 사용하고, 없으면 `config.json` 설정에 따라 CFR 또는 Vineflower로 필요할 때 디컴파일합니다.
 6. **출력 렌더링** (`src/cli/`, `src/output.rs`) — 기본적으로 크기가 제한된 텍스트를 출력하고 전역 `--json` 옵션으로 구조화 JSON을 출력합니다. 데이터와 진단·출력 제한 안내는 각각 stdout과 stderr로 출력합니다.
-7. **변경 감지** (`src/staleness/`) — 수집할 `configurations` 해시, lockfile, Gradle properties와 wrapper 버전, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 `sync` 때 저장한 스냅숏과 비교합니다. Decompiler 전용 설정과 timeout은 인덱스를 무효화하지 않습니다.
+7. **변경 경고** (`src/staleness/`) — `configurations`, `sync_hint_paths`와 일치하는 파일의 목록·크기·수정 시각을 마지막 동기화 시점과 비교합니다. 경고는 조회 데이터와 종료 코드에 영향을 주지 않습니다.
 8. **에러 처리** (`src/error.rs`) — 분류된 종료 코드, 기계 판독 가능한 에러 코드, 에이전트가 다음에 실행할 수 있는 구체적인 행동을 제공합니다. 알 수 없거나 해석에 실패한 classpath와 모호한 `show` 일치 항목은 빈 결과나 임의 선택 대신 오류로 처리합니다.
 
 인덱스 레이아웃과 업데이트 불변 조건은 [인덱싱 문서](docs/indexing.md)를 참고하세요.
@@ -114,7 +114,7 @@ project root
     ├── output.rs        # 텍스트/JSON 출력 도우미
     ├── parser/          # JAR / .class / 디스크립터 / Kotlin 메타데이터 파싱
     ├── source/          # 소스 리졸버 및 디컴파일러 통합
-    └── staleness/       # Lockfile 및 빌드 스크립트 변경 감지
+    └── staleness/       # 설정에 따른 파일 변경 감지
 ```
 
 ## 프로젝트 루트 파일

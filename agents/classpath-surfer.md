@@ -26,7 +26,7 @@ Do not use commands or options outside this contract. Use text output by default
 - **Find a class, method, field, API signature, or package-like FQN pattern:** use `find`.
 - **Read the implementation of a known FQN:** use `show`.
 - **List resolved dependency coordinates:** use `deps`.
-- **Synchronize the index** after dependency edits by the coding agent or when the user requests a sync.
+- **Synchronize the index** after dependency edits, when freshness is uncertain and matters to the task, or when the user requests a sync.
 
 If the request is empty or unclear, ask what the user wants to find or read. Do not default to synchronization.
 
@@ -98,7 +98,9 @@ classpath-surfer sync
 classpath-surfer sync --rebuild
 ```
 
-Check for resolution failures even after exit 0 and report affected classpaths. For read-only requests, report freshness warnings alongside the query results. If the index is missing or incompatible, recommend `classpath-surfer sync`. A lookup warning alone does not trigger synchronization.
+Use your judgment about freshness. A branch switch, an unexpected version, a missing API you expect to exist, or a change to the build environment can justify a sync even with no warning. If you suspect the index is out of date or need to verify the current classpath, run `sync` once and retry the lookup. Also sync if the index is missing or incompatible. Respect explicit offline, read-only, or no-Gradle requests. In those cases, report warnings with any available results. Do not loop on repeated warnings.
+
+Check stderr or the JSON `failures` array even after exit 0. Report unresolved classpaths and avoid claiming their results are complete. `sync_hint_paths` is advisory. An absent warning cannot establish freshness.
 
 ## Results and errors
 

@@ -284,7 +284,10 @@ fn sync_resolves_untracked_inputs_and_queries_warn_on_stale_snapshots() {
             let output = cmd.output().unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{args:?}: {stderr}");
-            assert!(stderr.contains("warning:") && stderr.contains("classpath-surfer sync"));
+            assert!(
+                stderr.contains("warning: The index may be stale")
+                    && stderr.contains("classpath-surfer sync")
+            );
             assert!(!stderr.contains("Resolving classpaths"));
             assert!(String::from_utf8_lossy(&output.stdout).contains("gson"));
             if json {
@@ -307,7 +310,7 @@ fn sync_resolves_untracked_inputs_and_queries_warn_on_stale_snapshots() {
     assert_eq!(membership["mode"], "incremental");
     assert_eq!(membership["artifacts_processed"], 0);
     let dir = project.join(".classpath-surfer");
-    std::fs::write(dir.join("build-file-mtimes.json"), "{").unwrap();
+    std::fs::write(dir.join("sync-hints.json"), "{").unwrap();
     let output = deps();
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("Cannot check index freshness"));

@@ -2,14 +2,14 @@
 
 # classpath-surfer
 
-**코딩 에이전트를 위한 classpath 정확도를 갖춘 의존성 심볼 검색**
+**Gradle Java/Kotlin 프로젝트를 위한 고속 의존성 심볼 검색**
 
 [![CI](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml/badge.svg)](https://github.com/rscarrera27/classpath-surfer/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org/)
 
-해석된 Gradle classpath의 클래스, 메서드, 필드를 인덱싱하고,<br>
-에이전트 중심 CLI나 [Claude Code](https://claude.ai/claude-code)에서 심볼과 소스 코드를 조회할 수 있습니다.
+Gradle이 해석한 classpath의 클래스, 메서드, 필드를 한 번 인덱싱하면<br>
+CLI나 [Claude Code](https://claude.ai/claude-code)에서 로컬 검색으로 심볼과 소스 코드를 바로 찾을 수 있습니다.
 
 [English](README.md) | [한국어](README_ko.md)
 
@@ -22,11 +22,11 @@
 
 ## 왜 필요한가요?
 
-Gradle Java/Kotlin 프로젝트에서 작업하는 코딩 에이전트는 `~/.gradle/caches/`를 무차별 탐색하거나, 프로젝트의 실제 classpath에 없는 아티팩트를 읽거나, source JAR가 있는데도 클래스를 디컴파일하는 경우가 많습니다. 멀티 프로젝트 빌드에서는 같은 라이브러리가 프로젝트마다 다른 버전으로 해석될 수도 있습니다.
+`:app:runtimeClasspath`는 라이브러리의 어느 버전을 쓸까요? 그 버전에서 메서드는 어디에 선언돼 있을까요? Gradle 캐시에는 같은 라이브러리의 여러 버전이 섞여 있고, 모듈마다 사용하는 버전도 다를 수 있습니다.
 
-**classpath-surfer**는 해석된 classpath의 JAR에서 [Tantivy](https://github.com/quickwit-oss/tantivy) 기반 로컬 인덱스를 만듭니다. Gradle 프로젝트와 configuration의 각 조합을 정확히 기록하므로, 에이전트가 특정 프로젝트에서 실제로 사용하는 버전을 검색하고 읽을 수 있습니다.
+**classpath-surfer**는 Gradle이 프로젝트와 configuration별로 해석한 JAR를 [Tantivy](https://github.com/quickwit-oss/tantivy)로 인덱싱합니다. 심볼 이름으로 검색하고 특정 classpath로 범위를 좁혀 해당 버전의 소스를 읽을 수 있습니다. 조회할 때는 Gradle을 실행하지 않습니다.
 
-`classpath-surfer`는 코딩 에이전트와 자동화만을 위해 설계되었습니다. 네 개의 커맨드, 기본 텍스트 출력, `--json`을 통한 구조화 JSON 출력을 제공합니다.
+코딩 에이전트와 자동화를 위한 네 가지 CLI 명령을 제공합니다. 기본 출력은 간결한 텍스트이며 `--json`을 지정하면 구조화된 JSON을 반환합니다.
 
 ## 주요 기능
 
@@ -74,7 +74,7 @@ Gradle 해석 실패는 `sync`가 기록하고 보고하며, 빈 classpath로 �
 
 ### 0.12.0으로 업그레이드
 
-0.12.0은 0.11.0의 인덱스(포맷 3)를 그대로 읽습니다. `classpath-surfer sync`를 실행하면 인덱스를 갱신하고, 이전 포맷이면 자동으로 다시 빌드합니다. 전체 리빌드를 강제할 때만 `sync --rebuild`를 사용하세요.
+0.12.0은 0.11.0의 인덱스(포맷 3)를 그대로 읽습니다. 새 변경 감지 기준을 저장하고 최초 경고를 해소하려면 `classpath-surfer sync`를 한 번 실행하세요. 이전 포맷은 자동으로 다시 빌드합니다. 전체 리빌드를 강제할 때만 `sync --rebuild`를 사용하세요.
 
 ## CLI
 
@@ -237,7 +237,7 @@ graph TD
 2. **기록** — 매니페스트는 각 아티팩트를 한 번씩 나열하고, 정확한 프로젝트/configuration classpath마다 순서가 유지된 JAR 목록을 연결합니다. 해석 실패도 명시적으로 기록합니다.
 3. **파싱 및 인덱싱** — 고유한 각 JAR에서 클래스명, 메서드, 필드, 디스크립터, 접근 플래그, Kotlin 메타데이터를 추출합니다. 심볼은 자신의 JAR를 참조하고 classpath 소속 정보는 매니페스트에 둡니다.
 4. **조회** — `--classpath`가 있으면 해당 프로젝트/configuration의 JAR 목록을 먼저 선택한 뒤 심볼을 필터링합니다. 없으면 수집한 모든 classpath를 조회합니다.
-5. **안전한 갱신** — 변경 감지에는 수집할 `configurations` 해시, lockfile, Gradle properties와 wrapper 버전, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 포함합니다. Exporter, 파서, 인덱서 동작이 바뀌면 스키마가 그대로여도 `INDEX_VERSION`을 올립니다. 업데이트는 GAV만이 아니라 JAR로 아티팩트를 식별하고, JAR를 다시 인덱싱하기 전에 기존 심볼을 삭제하며, 인덱스를 커밋한 뒤에만 매니페스트를 교체합니다.
+5. **안전한 갱신** — 동기화할 때 이전 매니페스트와 JAR를 비교하고 더 이상 쓰지 않는 심볼을 삭제합니다. 인덱스를 커밋한 뒤 매니페스트를 교체하며, 포맷이 바뀌면 자동으로 다시 빌드합니다.
 
 ## Claude Code 통합
 
@@ -258,7 +258,7 @@ classpath-surfer는 네 커맨드를 모두 다루는 `/classpath-surfer` 스킬
 /plugin install classpath-surfer
 ```
 
-코딩 에이전트가 의존성을 추가·삭제하거나 버전을 변경하면 다음 조회 또는 작업 완료 전에 해당 빌드별로 `classpath-surfer sync`를 한 번 실행합니다. 단순 조회 중에 변경 경고가 뜨면 Gradle을 자동으로 실행하지 않고 경고를 전달합니다.
+코딩 에이전트는 의존성을 변경하면 경고가 없어도 다음 조회 또는 작업 완료 전에 해당 빌드별로 `classpath-surfer sync`를 한 번 실행합니다. 브랜치를 바꿨거나 예상과 다른 버전이 나오거나 있어야 할 API가 보이지 않아 최신성이 의심되면 경고가 없어도 직접 동기화하고 다시 조회할 수 있습니다.
 
 ## 설정
 
@@ -269,6 +269,16 @@ classpath-surfer는 네 커맨드를 모두 다루는 `/classpath-surfer` 스킬
   "decompiler": "cfr",
   "decompiler_jar": null,
   "configurations": ["compileClasspath", "runtimeClasspath"],
+  "sync_hint_paths": [
+    "**/*.gradle",
+    "**/*.gradle.kts",
+    "**/gradle.properties",
+    "**/gradle.lockfile",
+    "**/gradle/**/*.toml",
+    "**/gradle/wrapper/gradle-wrapper.properties",
+    "**/buildSrc/src/**",
+    "**/build-logic/src/**"
+  ],
   "no_decompile": false,
   "gradle_timeout": null
 }
@@ -279,10 +289,13 @@ classpath-surfer는 네 커맨드를 모두 다루는 `/classpath-surfer` 스킬
 | `decompiler` | `"cfr"` 또는 `"vineflower"` |
 | `decompiler_jar` | 디컴파일러 JAR 경로. 미설정 시 `CFR_JAR` 또는 `VINEFLOWER_JAR` 환경 변수 사용 |
 | `configurations` | 프로젝트마다 수집할 Gradle configuration 이름 |
+| `sync_hint_paths` | 조회 시 변경 여부를 확인할 파일 경로 또는 glob 목록입니다. 생략하면 위 기본값을 적용하고, 지정하면 목록 전체를 대체합니다. `[]`는 파일 검사를 끕니다. |
 | `no_decompile` | 기본값 `false`. `true`이면 source JAR가 없을 때 디컴파일 대신 실패 |
 | `gradle_timeout` | Gradle 실행 타임아웃(초). 기본값: 300(5분) |
 
-디컴파일러, 소스 대체 동작, 수집할 configuration, Gradle 타임아웃은 커맨드별 CLI 플래그가 아니라 이 JSON 파일로 설정합니다.
+프로젝트 루트 기준으로 패턴을 작성합니다. 외부 Gradle 프로젝트 루트에도 같은 패턴을 적용합니다. 재귀 탐색 시 `.git`, `.gradle`, `.classpath-surfer`, `build` 디렉터리는 건너뜁니다. 로컬 JAR를 쓰면 `libs/**/*.jar`를, 별도 버전 파일을 쓰면 `versions.txt` 같은 경로를 목록에 추가하세요.
+
+조회 시 파일 목록, 크기, 수정 시각을 마지막 동기화 시점과 비교합니다. `configurations`나 패턴 목록 자체가 달라져도 경고합니다. 경고로 Gradle이 자동 실행되지는 않습니다. 목록을 바꾼 뒤에는 `sync`로 새 비교 기준을 저장하세요.
 
 ## 요구사항
 

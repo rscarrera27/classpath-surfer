@@ -13,6 +13,25 @@ use crate::source::decompiler::Decompiler;
 /// Default Gradle configurations to resolve.
 pub const DEFAULT_CONFIGURATIONS: &[&str] = &["compileClasspath", "runtimeClasspath"];
 
+/// File patterns used to warn about possible dependency changes.
+pub const DEFAULT_SYNC_HINT_PATHS: &[&str] = &[
+    "**/*.gradle",
+    "**/*.gradle.kts",
+    "**/gradle.properties",
+    "**/gradle.lockfile",
+    "**/gradle/**/*.toml",
+    "**/gradle/wrapper/gradle-wrapper.properties",
+    "**/buildSrc/src/**",
+    "**/build-logic/src/**",
+];
+
+fn default_sync_hint_paths() -> Vec<String> {
+    DEFAULT_SYNC_HINT_PATHS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
 /// Per-project configuration stored in `.classpath-surfer/config.json`.
 ///
 /// CLI lookup options are intentionally limited to selection and output;
@@ -29,6 +48,9 @@ pub struct Config {
     /// Gradle configurations to resolve (e.g. `compileClasspath`, `runtimeClasspath`).
     #[serde(default = "default_configurations")]
     pub configurations: Vec<String>,
+    /// File globs for advisory warnings. An empty list disables file hints.
+    #[serde(default = "default_sync_hint_paths")]
+    pub sync_hint_paths: Vec<String>,
     /// Never decompile — fail if no source JAR is available.
     /// Defaults to `false`.
     #[serde(default)]
@@ -56,6 +78,7 @@ impl Default for Config {
             decompiler: default_decompiler(),
             decompiler_jar: None,
             configurations: default_configurations(),
+            sync_hint_paths: default_sync_hint_paths(),
             no_decompile: false,
             gradle_timeout: None,
         }

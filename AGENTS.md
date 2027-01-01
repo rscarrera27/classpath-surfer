@@ -45,7 +45,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps  # 문서 빌드 검증
 - 아티팩트는 GAV만이 아니라 JAR 파일로 식별한다. 로컬 JAR는 크기와 mtime도 비교한다.
 - 증분 인덱싱은 JAR 단위 diff를 사용한다. JAR의 기존 심볼을 삭제한 뒤 추가하고, 인덱스 커밋 후에만 매니페스트를 교체한다.
 - Source JAR는 `ArtifactResolutionQuery`로 정확한 버전에 대해 요청한다.
-- Staleness 검사는 `configurations` 해시, lockfile, `gradle.properties`, wrapper 버전, 프로젝트 빌드 파일, included build의 convention plugin 스크립트를 포함한다. Decompiler/timeout 설정은 인덱스를 무효화하지 않는다.
+- 조회 시 `configurations`, `sync_hint_paths`, 해당 파일 목록·크기·수정 시각을 비교한다. 기본 패턴은 최초 설정 파일에 기록한다. 명시한 목록은 기본값을 대체하고 `[]`는 파일 검사를 끈다. 로컬 JAR도 경고를 원할 때만 패턴에 넣는다.
 - 기본 출력은 텍스트이며 전역 `--json`만 구조화 JSON을 선택한다. TTY 여부로 인터페이스를 바꾸지 않는다.
 
 ## Code Style
@@ -87,7 +87,7 @@ Global:                        [--project-dir] [--json]
 
 ### Sync 및 에러
 
-- `sync`는 항상 Gradle을 실행하고 이전 매니페스트와 비교해 증분 갱신한다. 의존성을 변경한 에이전트는 경고가 없어도 다음 조회 또는 작업 완료 전에 해당 빌드에서 직접 `classpath-surfer sync`를 실행한다.
+- `sync`는 항상 Gradle을 실행하고 이전 매니페스트와 비교해 증분 갱신한다. 의존성을 변경한 에이전트는 경고가 없어도 다음 조회 또는 작업 완료 전에 해당 빌드에서 직접 `classpath-surfer sync`를 실행한다. 브랜치 전환이나 예상과 다른 버전 등으로 최신성이 의심되는 경우에도 경고와 무관하게 동기화하고 다시 조회한다.
 - `sync --rebuild`는 명시적 전체 리빌드다.
 - `sync`는 configuration 해석 실패를 기록하고 보고한다.
 - 조회 커맨드는 Gradle을 실행하지 않는다. 변경 감지 또는 최신성 확인 실패 시 stderr에 경고하고 마지막으로 동기화한 인덱스를 조회한다. 인덱스나 매니페스트가 없거나 호환되지 않으면 `classpath-surfer sync`를 안내하는 오류를 반환한다.
@@ -116,7 +116,7 @@ Global:                        [--project-dir] [--json]
 - `src/model/mod.rs` — 도메인 타입(`SymbolKind`, `AccessLevel`, `SearchResult` 등)
 - `src/parser/` — JAR, classfile, descriptor 파싱, Kotlin 메타데이터 디코딩
 - `src/source/decompiler.rs` — `Decompiler` enum(`Cfr`/`Vineflower`) 및 디컴파일 실행
-- `src/staleness/` — 수집 설정 해시, lockfile 및 빌드 스크립트 변경 감지
+- `src/staleness/` — 수집 설정과 `sync_hint_paths` 기반 변경 경고
 - `.claude-plugin/` — Claude Code 플러그인 매니페스트(`plugin.json`, `marketplace.json`)
 - `agents/classpath-surfer.md` — 통합 Claude Code 에이전트
 - `skills/classpath-surfer/SKILL.md` — 네 커맨드를 모두 다루는 통합 Claude Code 스킬
