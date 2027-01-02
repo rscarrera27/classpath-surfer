@@ -40,7 +40,7 @@ pub fn run_with_java_home(
         || previous.is_none()
         || !writer::is_index_schema_current(&index_dir);
 
-    eprintln!("Resolving classpaths with Gradle...");
+    crate::output::info(format_args!("Resolving classpaths with Gradle..."));
     let export_dir = tempfile::tempdir_in(surfer_dir.canonicalize()?)?;
     runner::run_export_task(
         project_dir,
@@ -124,6 +124,16 @@ pub fn run_with_java_home(
     let manifest_json = serde_json::to_string_pretty(&current)?;
     atomic_write(&manifest_path, manifest_json.as_bytes())?;
     staleness::writer::update_markers(project_dir, export_dir.path())?;
+
+    let keep = current
+        .artifacts
+        .iter()
+        .filter(|a| !full_rebuild && manifest_diff.unchanged.contains(&a.jar_key()));
+    if let Err(error) = crate::source::resolver::prune_cache(project_dir, keep) {
+        crate::output::warning(format_args!(
+            "warning: Could not clean decompiler cache: {error:#}"
+        ));
+    }
 
     let mode = if full_rebuild {
         "full"

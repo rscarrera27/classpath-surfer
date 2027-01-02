@@ -149,24 +149,16 @@ impl ClasspathManifest {
 
         if let Some(name) = classpath {
             let Some(indices) = self.classpaths.get(name) else {
-                let valid = self
-                    .classpath_names()
-                    .into_iter()
-                    .map(|known| format!("  {known}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return Err(CliError::usage(
-                    "UNKNOWN_CLASSPATH",
-                    format!(
-                        "Unknown classpath '{name}'.\nValid classpaths:\n{}",
-                        if valid.is_empty() {
-                            "  (none)".to_string()
-                        } else {
-                            valid
-                        }
-                    ),
-                )
-                .into());
+                let mut error =
+                    CliError::usage("UNKNOWN_CLASSPATH", format!("Unknown classpath '{name}'."))
+                        .with_suggested_command("classpath-surfer sync");
+                error.valid_classpaths = Some(
+                    self.classpath_names()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                );
+                return Err(error.into());
             };
             return Ok(indices.clone());
         }

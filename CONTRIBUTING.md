@@ -68,7 +68,7 @@ Keep the CLI agent-first: lookup commands must not invoke Gradle implicitly, out
 
 | Code | Meaning |
 |------|---------|
-| 0 | Success, including empty `find` and `deps` results |
+| 0 | Success, including empty `find` results |
 | 1 | General failure |
 | 2 | Usage error (invalid arguments) |
 | 3 | Missing resource, incompatible index, or no match for `show` |

@@ -10,7 +10,7 @@
 /// assert_eq!(type_to_string("[B"), "byte[]");
 /// ```
 pub fn type_to_string(desc: &str) -> String {
-    let (result, _) = parse_type(desc);
+    let (result, _) = parse_type(desc, false);
     result
 }
 
@@ -40,7 +40,7 @@ pub fn method_to_string(desc: &str) -> String {
     let params_str = &desc[1..close];
     let return_str = &desc[close + 1..];
 
-    let params = parse_param_list(params_str);
+    let params = parse_param_list(params_str, false);
     let ret = type_to_string(return_str);
 
     let params_display = params.join(", ");
@@ -64,7 +64,7 @@ pub fn format_method_display(
 
     let (params, ret) = if descriptor.starts_with('(') {
         let close = descriptor.find(')').unwrap_or(descriptor.len());
-        let params = parse_param_list(&descriptor[1..close]);
+        let params = parse_param_list(&descriptor[1..close], false);
         let ret = if close + 1 < descriptor.len() {
             type_to_string(&descriptor[close + 1..])
         } else {
@@ -106,7 +106,17 @@ pub fn format_field_display(access: &str, field_name: &str, descriptor: &str) ->
     }
 }
 
-fn parse_type(desc: &str) -> (String, usize) {
+/// Format erased JVM parameter types with binary class names for an exact member reference.
+pub fn parameter_suffix(descriptor: &str) -> anyhow::Result<String> {
+    let params = descriptor
+        .strip_prefix('(')
+        .and_then(|s| s.split_once(')'))
+        .ok_or_else(|| anyhow::anyhow!("Invalid method descriptor: {descriptor}"))?
+        .0;
+    Ok(format!("({})", parse_param_list(params, true).join(",")))
+}
+
+fn parse_type(desc: &str, qualified: bool) -> (String, usize) {
     if desc.is_empty() {
         return ("void".to_string(), 0);
     }
@@ -122,12 +132,15 @@ fn parse_type(desc: &str) -> (String, usize) {
         b'F' => ("float".to_string(), 1),
         b'D' => ("double".to_string(), 1),
         b'[' => {
-            let (inner, consumed) = parse_type(&desc[1..]);
+            let (inner, consumed) = parse_type(&desc[1..], qualified);
             (format!("{inner}[]"), 1 + consumed)
         }
         b'L' => {
             let semi = desc.find(';').unwrap_or(desc.len());
             let class_name = &desc[1..semi];
+            if qualified {
+                return (class_name.replace('/', "."), semi + 1);
+            }
             let simple = class_name
                 .rsplit('/')
                 .next()
@@ -139,11 +152,11 @@ fn parse_type(desc: &str) -> (String, usize) {
     }
 }
 
-fn parse_param_list(params_str: &str) -> Vec<String> {
+fn parse_param_list(params_str: &str, qualified: bool) -> Vec<String> {
     let mut params = Vec::new();
     let mut pos = 0;
     while pos < params_str.len() {
-        let (type_name, consumed) = parse_type(&params_str[pos..]);
+        let (type_name, consumed) = parse_type(&params_str[pos..], qualified);
         if consumed == 0 {
             break;
         }

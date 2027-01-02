@@ -16,32 +16,20 @@ Use the installed `classpath-surfer` CLI. Interpret "$ARGUMENTS" as a command or
 - Respect requests to stay offline, read only, or avoid Gradle. In those cases, report what the existing index can establish and any uncertainty.
 - Every sync runs Gradle. Inspect stderr or JSON `failures` even on exit 0. Report failed classpaths. Use `sync --rebuild` only for a requested full rebuild.
 
-## Look up a dependency
+## Find and read symbols
 
-Use the project's exact classpath when known. For example, to inspect the Gson version used by the app at runtime:
+Use the exact Gradle classpath when known. Keep a build-wide search build-wide. Use the matching classpaths listed for each binary JAR. For example, if the app resolves Gson 2.11.0 at runtime, use the following commands.
 
 ```bash
-classpath-surfer deps gson --classpath :app:runtimeClasspath
-classpath-surfer find Gson --kind class --classpath :app:runtimeClasspath
-classpath-surfer show com.google.gson.Gson --classpath :app:runtimeClasspath --lines 1:80
+classpath-surfer find '*.Gson#fromJson' --classpath :app:runtimeClasspath
+classpath-surfer show com.google.code.gson:gson:2.11.0 'com.google.gson.Gson#fromJson(java.lang.String,java.lang.Class)'
 ```
 
-| Command | Selection and output |
-|---|---|
-| `deps [NAME]` | Match a substring or glob. Each line is a dependency coordinate (GAV). |
-| `find [NAME]` | Search a simple name, fully qualified name (FQN), or glob. With no name, list filtered symbols. Text columns are FQN, GAV, kind, and signature, separated by tabs. |
-| `show <FQN>` | Read a class, method, or field. Classes start at the declaration and show up to 200 lines. Members include 25 lines on each side. Use `--lines START:END` for an inclusive range. |
+- Match case-sensitive FQNs without parameters. Use `*.Gson` for a class or `*#fromJson` for a member. Only `find` accepts glob patterns in its query and `--dependency`.
+- `find` defaults to public symbols and 20 symbols. Narrow with `--kind class,method,field`, `--classpath` or `--dependency`. Use `--access all` to include nonpublic symbols.
+- Read one symbol per headerless TSV row. Columns in order are `gav`, `symbol`, `kind`, `signature`, `classpaths`, `jar`, `source_jar`, `source_path`. Use `awk -F '\t' '{print $1, $2}'` to extract the first two columns. Keep empty source columns. In JSON read `results[]` and check `has_more`.
+- Use `show <GAV> <FQN_OR_SYMBOL>` with the row’s GAV and quoted symbol. Preserve `--classpath` for a scoped request or to distinguish JARs sharing a GAV. For direct inspection use `unzip -p "$source_jar" "$source_path"` when both paths exist, or `javap -classpath "$jar" "$class"` with the class name before `#`.
+- `show` prints plain source. Read origin and range from stderr, or use `--json` for `content`, optional `symbol_line` and range fields. Use `--lines START:END` for an inclusive one-based range. Decompiled code defaults to the entire file.
+- On ambiguity, inspect `suggested_commands` and choose by parameter types or JVM descriptor. If intent is unclear, present the choices. For unknown classpaths, check `valid_classpaths` and sync if the build changed. Never silently broaden a failed lookup.
 
-All filters combine with AND. Omitting `--classpath` searches all collected classpaths. Keep a build-wide request build-wide. Never silently broaden a failed classpath lookup.
-
-- `find` and `deps` default to `--limit 20`. Narrow the search before raising the limit.
-- `find` defaults to public symbols. Use `--access all` to include nonpublic symbols and `--kind class,method,field` to select kinds.
-- `find` and `show` accept `--dependency` with a GAV or glob. Pass the FQN and GAV from a selected result to `classpath-surfer show "<FQN>" --dependency "<GAV>"`.
-
-## Handle results
-
-Use text by default and global `--json` for structured parsing. Check stderr for warnings and truncation in either mode. Empty `find` and `deps` results are successful.
-
-If `show` is ambiguous, use the requested classpath or version to select a candidate. If the intent is still unclear, present the candidate commands and ask which one to use. For unknown classpaths, report the valid choices. For other failures, give the command, cause, and relevant recovery step.
-
-Return the selected FQN, GAV, and relevant signature or source excerpt. Preserve line numbers and identify decompiled code. Only return raw JSON when requested.
+Report the selected classpath, GAV, symbol and relevant source. Identify decompiled code and any unresolved classpaths. Return raw JSON only when requested.

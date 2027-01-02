@@ -36,7 +36,7 @@ fn incremental_indexing_removes_only_changed_jars() {
     let reader = IndexReader::open(&index_dir).unwrap();
     assert_eq!(
         reader
-            .search(&SearchQuery::with_types("Gson", &[SymbolKind::Class]))
+            .search(&SearchQuery::with_types("*.Gson", &[SymbolKind::Class]))
             .unwrap()
             .1,
         0
@@ -44,7 +44,7 @@ fn incremental_indexing_removes_only_changed_jars() {
     assert!(
         reader
             .search(&SearchQuery::with_types(
-                "ImmutableList",
+                "*.ImmutableList",
                 &[SymbolKind::Class]
             ))
             .unwrap()
@@ -101,7 +101,7 @@ fn outdated_index_requires_sync_then_rebuilds_once() {
 }
 
 #[test]
-fn exact_classpaths_select_versions_and_show_rejects_ambiguity() {
+fn exact_classpaths_select_versions_for_find_and_show() {
     let java = require_jdk!("21");
     let (_temp, project) = common::fresh_project("8.14");
     std::fs::write(
@@ -151,30 +151,87 @@ fn exact_classpaths_select_versions_and_show_rejects_ambiguity() {
         assert!(output.results[0].gav.ends_with(version));
     }
 
-    let options = |classpath| cli::show::ShowOptions {
+    let all = cli::find::run(&project, &SearchQuery::simple("com.google.gson.Gson"), None).unwrap();
+    assert_eq!(all.total_matches, 2);
+    for row in all.results {
+        let mut options = cli::show::ShowOptions {
+            fqn: "com.google.gson.Gson#fromJson(java.lang.String,java.lang.Class)",
+            classpath: None,
+            gav: &row.gav,
+            lines: None,
+            decompiler: Decompiler::Cfr,
+            decompiler_jar: None,
+            no_decompile: true,
+        };
+        let selected = cli::show::run(&project, &options).unwrap();
+        assert_eq!(selected.gav, row.gav);
+        options.classpath = Some(if row.classpaths[0].ends_with("compileClasspath") {
+            ":app:runtimeClasspath"
+        } else {
+            ":app:compileClasspath"
+        });
+        let error = cli::show::run(&project, &options).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<CliError>().unwrap().error_code,
+            "SYMBOL_NOT_FOUND"
+        );
+    }
+    // Two local files with the same name share a coordinate but remain distinct matches.
+    for (index, artifact) in manifest
+        .artifacts
+        .iter()
+        .filter(|a| a.gav.contains(":gson:"))
+        .enumerate()
+    {
+        let dir = project.join(format!("app/{index}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&artifact.jar_path, dir.join("same.jar")).unwrap();
+    }
+    std::fs::write(
+        project.join("app/build.gradle"),
+        "plugins { id 'java' }\ndependencies { compileOnly files('0/same.jar')
+ runtimeOnly files('1/same.jar') }",
+    )
+    .unwrap();
+    cli::sync::run_with_java_home(&project, false, Some(&java)).unwrap();
+    let matches =
+        cli::find::run(&project, &SearchQuery::simple("com.google.gson.Gson"), None).unwrap();
+    assert_eq!(matches.results.len(), 2);
+    assert_ne!(matches.results[0].jar, matches.results[1].jar);
+    assert!(
+        matches.results.iter().all(|g| g.gav == "local:same.jar"
+            && g.source_jar.is_none()
+            && g.source_path.is_empty())
+    );
+    let tsv = common::cli_cmd(&project)
+        .args(["find", "com.google.gson.Gson"])
+        .output()
+        .unwrap();
+    assert!(tsv.status.success());
+    let text = String::from_utf8(tsv.stdout).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    for line in text.lines() {
+        let columns: Vec<_> = line.split('\t').collect();
+        assert_eq!(columns.len(), 8);
+        assert_eq!(&columns[6..], &["", ""]);
+    }
+    let options = cli::show::ShowOptions {
         fqn: "com.google.gson.Gson",
-        classpath,
-        dependency: None,
+        gav: "local:same.jar",
+        classpath: None,
+        lines: None,
         decompiler: Decompiler::Cfr,
         decompiler_jar: None,
         no_decompile: true,
-        lines: Some((1, 5)),
     };
-    let ambiguous = cli::show::run(&project, &options(None)).unwrap_err();
-    let error = ambiguous.downcast_ref::<CliError>().unwrap();
-    assert_eq!(error.error_code, "AMBIGUOUS_SYMBOL");
-    assert!(
-        error
-            .message
-            .contains("--dependency com.google.code.gson:gson:2.10.1")
-    );
-    assert!(
-        error
-            .message
-            .contains("--dependency com.google.code.gson:gson:2.11.0")
-    );
-    let selected = cli::show::run(&project, &options(Some(":app:compileClasspath"))).unwrap();
-    assert!(selected.gav.ends_with("2.10.1"));
+    let err = cli::show::run(&project, &options).unwrap_err();
+    let commands = &err.downcast_ref::<CliError>().unwrap().suggested_commands;
+    assert_eq!(commands.len(), 2);
+    for cp in [":app:compileClasspath", ":app:runtimeClasspath"] {
+        assert!(commands.contains(&format!(
+            "classpath-surfer show local:same.jar com.google.gson.Gson --classpath {cp}"
+        )));
+    }
 }
 
 #[test]

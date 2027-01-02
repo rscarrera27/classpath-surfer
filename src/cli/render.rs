@@ -2,92 +2,89 @@
 
 use std::io::{self, Write};
 
-use crate::model::{DepsOutput, SearchOutput, ShowOutput, SyncOutput, format_lang_display};
+use crate::model::{SearchOutput, ShowOutput, SyncOutput, format_lang_display};
 
-/// Render `find` as `FQN\tGAV\tKIND\tSIGNATURE` records.
+/// Render one tab-separated record per symbol, with fixed columns even without sources.
 pub fn find(output: &SearchOutput) -> io::Result<()> {
     if output.total_matches == 0 {
-        eprintln!(
-            "No symbols found{}.",
-            output
-                .query
-                .as_deref()
-                .map(|query| format!(" for '{query}'"))
-                .unwrap_or_default()
-        );
+        crate::output::info(format_args!("No symbols found."));
         return Ok(());
     }
     if output.has_more {
-        eprintln!(
+        crate::output::warning(format_args!(
             "{} matches, showing {}. Narrow with --kind, --classpath or --dependency, or raise --limit.",
             output.total_matches,
             output.results.len()
-        );
+        ));
     }
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
-    for result in &output.results {
-        writeln!(
-            stdout,
-            "{}\t{}\t{}\t{}",
-            result.fqn, result.gav, result.symbol_kind, result.signature.java
+    for row in &output.results {
+        let classpaths = row.classpaths.join(",");
+        let source_jar = row
+            .source_jar
+            .as_deref()
+            .map(|path| path.to_string_lossy())
+            .unwrap_or_default();
+        write_record(
+            &mut stdout,
+            [
+                &row.gav,
+                &row.fqn,
+                row.symbol_kind.as_str(),
+                &row.signature.java,
+                &classpaths,
+                &row.jar,
+                &source_jar,
+                &row.source_path,
+            ],
         )?;
     }
     Ok(())
 }
 
-/// Render `deps` as exactly one GAV per line.
-pub fn deps(output: &DepsOutput) -> io::Result<()> {
-    if output.total_count == 0 {
-        eprintln!("No dependencies found.");
-        return Ok(());
+// Preserve empty trailing columns and keep control characters inside their field.
+fn write_record(out: &mut impl Write, fields: [&str; 8]) -> io::Result<()> {
+    for (i, field) in fields.iter().enumerate() {
+        if i != 0 {
+            out.write_all(b"\t")?;
+        }
+        if field.contains(['\t', '\r', '\n']) {
+            write!(
+                out,
+                "{}",
+                field
+                    .replace('\t', "\\t")
+                    .replace('\r', "\\r")
+                    .replace('\n', "\\n")
+            )?;
+        } else {
+            out.write_all(field.as_bytes())?;
+        }
     }
-    if output.has_more {
-        eprintln!(
-            "{} dependencies, showing {}. Narrow with NAME or --classpath, or raise --limit.",
-            output.total_count,
-            output.dependencies.len()
-        );
-    }
-    let stdout = io::stdout();
-    let mut stdout = stdout.lock();
-    for dependency in &output.dependencies {
-        writeln!(stdout, "{}", dependency.gav)?;
-    }
-    Ok(())
+    out.write_all(b"\n")
 }
 
-/// Render bounded source with original line numbers.
+/// Keep stdout usable as source text, including when piped to another command.
 pub fn show(output: &ShowOutput) -> io::Result<()> {
-    let language = format_lang_display(&output.primary.language);
-    if output.primary.source.has_source() {
-        eprintln!(
-            "// Source ({language}): {}",
-            output.primary.source.source_path().unwrap_or("unknown")
-        );
+    let view = &output.view;
+    let language = format_lang_display(&view.language);
+    if let Some(path) = view.source.source_path() {
+        crate::output::info(format_args!("Source ({language}): {path}"));
     } else {
-        eprintln!("// Decompiled ({language}, matching source unavailable)");
+        crate::output::info(format_args!("Decompiled ({language})"));
     }
-    eprintln!("// GAV: {}", output.gav);
-
+    if let Some(focus) = &view.focus {
+        crate::output::info(format_args!(
+            "Lines {}-{} of {}",
+            focus.start_line, focus.end_line, focus.total_lines
+        ));
+    }
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
-    if let Some(focus) = &output.primary.focus {
-        if focus.end_line < focus.total_lines {
-            eprintln!(
-                "// Lines {}-{} of {}. Use --lines {}:{} for another range.",
-                focus.start_line,
-                focus.end_line,
-                focus.total_lines,
-                focus.end_line + 1,
-                focus.end_line + 200
-            );
-        }
-        for (index, line) in output.primary.content.lines().enumerate() {
-            writeln!(stdout, "{:>5} | {line}", focus.start_line + index)?;
-        }
-    } else {
-        writeln!(stdout, "{}", output.primary.content)?;
+    stdout.write_all(view.content.as_bytes())?;
+    if !view.content.is_empty() && !view.content.ends_with('\n') {
+        writeln!(stdout)?;
     }
     Ok(())
 }
@@ -95,22 +92,49 @@ pub fn show(output: &ShowOutput) -> io::Result<()> {
 /// Report sync diagnostics without contaminating stdout in text mode.
 pub fn sync(output: &SyncOutput) -> io::Result<()> {
     if !output.failures.is_empty() {
-        eprintln!(
+        crate::output::warning(format_args!(
             "Some classpaths failed to resolve. Fix the reported problems and run `classpath-surfer sync` again."
-        );
+        ));
     } else if output.mode == "up_to_date" {
-        eprintln!("Index is up to date.");
+        crate::output::info(format_args!("Index is up to date."));
     } else {
-        eprintln!(
+        crate::output::info(format_args!(
             "Sync complete ({}): {} artifacts, {} symbols.",
             output.mode, output.artifacts_processed, output.symbols_indexed
-        );
+        ));
     }
     for failure in &output.failures {
-        eprintln!(
+        crate::output::failure(format_args!(
             "Resolution failed for {}: {}",
             failure.classpath, failure.cause
-        );
+        ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tsv_keeps_empty_fields_and_escapes_record_separators() {
+        let mut out = Vec::new();
+        super::write_record(
+            &mut out,
+            [
+                "g:a:v",
+                "a.B",
+                "class",
+                "public class B",
+                ":app:compileClasspath",
+                "a\tb\r\nc.jar",
+                "",
+                "",
+            ],
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        let cols: Vec<_> = text.lines().next().unwrap().split('\t').collect();
+        assert_eq!(cols.len(), 8);
+        assert_eq!(&cols[5..], &[r"a\tb\r\nc.jar", "", ""]);
+    }
 }

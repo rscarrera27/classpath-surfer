@@ -9,21 +9,14 @@ pub fn build_schema() -> Schema {
 
     builder.add_text_field("gav", STRING | STORED);
     builder.add_text_field("jar", STRING | STORED);
-    builder.add_text_field("symbol_kind", STRING | STORED | FAST);
+    builder.add_text_field("symbol_kind", STRING | STORED);
     builder.add_text_field("fqn", STRING | STORED);
-    builder.add_text_field("package", STRING | STORED);
-    builder.add_text_field("class_name", STRING | STORED);
-
-    builder.add_text_field("simple_name", TEXT | STORED);
-    builder.add_text_field("name_parts", TEXT);
-    builder.add_text_field("simple_name_rev", TEXT);
-    builder.add_text_field("package_rev", STRING);
-
+    builder.add_text_field("fqn_rev", STRING);
     builder.add_text_field("descriptor", STORED);
     builder.add_text_field("signature_java", STORED);
     builder.add_text_field("signature_kotlin", STORED);
     builder.add_text_field("access_flags", STRING | STORED);
-    builder.add_text_field("access_level", STRING | STORED | FAST);
+    builder.add_text_field("access_level", STRING | STORED);
     builder.add_text_field("source", STRING | STORED);
     builder.add_text_field("source_path", STORED);
     builder.add_text_field("source_language", STRING | STORED);

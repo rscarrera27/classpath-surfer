@@ -301,7 +301,7 @@ fn is_source_file(name: &str) -> bool {
 }
 
 /// Determine the source language from a file extension.
-fn language_from_extension(name: &str) -> Option<SourceLanguage> {
+pub(crate) fn language_from_extension(name: &str) -> Option<SourceLanguage> {
     if name.ends_with(".kt") {
         Some(SourceLanguage::Kotlin)
     } else if name.ends_with(".java") {

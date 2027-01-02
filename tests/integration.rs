@@ -13,10 +13,10 @@ use common::require_indexed_project;
 fn kotlin_metadata_extraction() {
     let project = require_indexed_project!();
     let reader = IndexReader::open(&project.index_dir()).unwrap();
-    let (results, _, _) = reader
+    let (results, _) = reader
         .search(&SearchQuery {
             limit: 20,
-            ..SearchQuery::with_types("CoroutineScope", &[SymbolKind::Class])
+            ..SearchQuery::with_types("*.CoroutineScope", &[SymbolKind::Class])
         })
         .unwrap();
     let scope = results
@@ -79,16 +79,16 @@ fn symbols_from_all_fixture_languages_and_libraries() {
 }
 
 #[test]
-fn smart_fqn_and_glob_search_modes() {
+fn exact_fqn_and_glob_search_modes() {
     let project = require_indexed_project!();
     let reader = IndexReader::open(&project.index_dir()).unwrap();
     for query in [
-        "immutable list",
-        "Immutable*",
+        "*.ImmutableList",
+        "*.Immutable*",
         "*List",
         "com.google.common.collect.Immutable*",
     ] {
-        let (results, count, _) = reader
+        let (results, count) = reader
             .search(&SearchQuery {
                 limit: 100,
                 ..SearchQuery::with_types(query, &[SymbolKind::Class])
@@ -102,7 +102,7 @@ fn smart_fqn_and_glob_search_modes() {
             "{query}"
         );
     }
-    let (results, count, _) = reader
+    let (results, count) = reader
         .search(&SearchQuery::simple(
             "com.google.common.collect.ImmutableList",
         ))
@@ -118,11 +118,9 @@ fn dependency_kind_and_access_filters_combine_with_and() {
         query: None,
         symbol_types: &[SymbolKind::Class],
         limit: 100,
-        offset: 0,
         dependency: Some("com.google.code.gson:gson:*"),
         access_levels: &[AccessLevel::Public],
         jars: None,
-        package: None,
     };
     let output = cli::find::run(&project.project_dir, &query, None).unwrap();
     assert!(!output.results.is_empty());
@@ -217,55 +215,30 @@ fn classpath_filter_uses_only_manifest_jars() {
     assert_eq!(lib_commons.results.len(), 1);
 }
 
-#[test]
-fn deps_supports_substring_glob_classpath_and_limit() {
-    let project = require_indexed_project!();
-    let substring = cli::deps::run(&project.project_dir, Some("gson"), None, 50).unwrap();
-    assert!(
-        substring
-            .dependencies
-            .iter()
-            .any(|dependency| dependency.gav.contains(":gson:"))
-    );
-    let glob = cli::deps::run(&project.project_dir, Some("com.google.*:*"), None, 100).unwrap();
-    assert!(
-        glob.dependencies
-            .iter()
-            .all(|dependency| dependency.gav.starts_with("com.google."))
-    );
-    let limited =
-        cli::deps::run(&project.project_dir, None, Some(":app:runtimeClasspath"), 2).unwrap();
-    assert_eq!(limited.dependencies.len(), 2);
-    assert!(limited.has_more);
-}
-
-fn show_options<'a>(fqn: &'a str, lines: Option<(usize, usize)>) -> cli::show::ShowOptions<'a> {
+fn show_options(fqn: &str) -> cli::show::ShowOptions<'_> {
     cli::show::ShowOptions {
         fqn,
-        classpath: None,
-        dependency: None,
+        classpath: Some(":app:compileClasspath"),
+        gav: "com.google.code.gson:gson:2.11.0",
+        lines: None,
         decompiler: Decompiler::Cfr,
         decompiler_jar: None,
         no_decompile: true,
-        lines,
     }
 }
 
 #[test]
 fn show_returns_bounded_class_and_member_source() {
     let project = require_indexed_project!();
-    let class = cli::show::run(
-        &project.project_dir,
-        &show_options("com.google.gson.Gson", None),
-    )
-    .unwrap();
-    assert!(class.primary.content.contains("class Gson"));
-    assert!(class.primary.line_count <= 200);
-    assert!(class.primary.source.has_source());
-    let class_focus = class.primary.focus.as_ref().unwrap();
+    let class =
+        cli::show::run(&project.project_dir, &show_options("com.google.gson.Gson")).unwrap();
+    assert!(class.view.content.contains("class Gson"));
+    assert!(class.view.line_count <= 200);
+    assert!(class.view.source.has_source());
+    let class_focus = class.view.focus.as_ref().unwrap();
     assert!(
         class
-            .primary
+            .view
             .content
             .lines()
             .next()
@@ -276,35 +249,14 @@ fn show_returns_bounded_class_and_member_source() {
 
     let method = cli::show::run(
         &project.project_dir,
-        &show_options("com.google.gson.Gson.fromJson", None),
+        &show_options("com.google.gson.Gson#fromJson(java.lang.String,java.lang.Class)"),
     )
     .unwrap();
-    assert_eq!(method.symbol_name.as_deref(), Some("fromJson"));
-    assert!(method.primary.content.contains("fromJson"));
-    assert!(method.primary.line_count <= 51);
-    let focus = method.primary.focus.as_ref().unwrap();
-    assert!(focus.start_line <= focus.symbol_line && focus.symbol_line <= focus.end_line);
-}
-
-#[test]
-fn show_lines_reads_an_explicit_source_range() {
-    let project = require_indexed_project!();
-    let output = cli::show::run(
-        &project.project_dir,
-        &show_options("com.google.gson.Gson", Some((1, 5))),
-    )
-    .unwrap();
-    assert_eq!(output.primary.line_count, 5);
-    let focus = output.primary.focus.as_ref().unwrap();
-    assert_eq!((focus.start_line, focus.end_line), (1, 5));
-    assert!(
-        output
-            .primary
-            .source
-            .source_path()
-            .unwrap()
-            .ends_with("#L1-L5")
-    );
+    assert!(method.fqn.contains("#fromJson("));
+    assert!(method.view.content.contains("fromJson"));
+    assert!(method.view.line_count <= 51);
+    let focus = method.view.focus.as_ref().unwrap();
+    assert!((focus.start_line..=focus.end_line).contains(&focus.symbol_line.unwrap()));
 }
 
 #[test]
@@ -312,7 +264,7 @@ fn show_not_found_is_classified() {
     let project = require_indexed_project!();
     let error = cli::show::run(
         &project.project_dir,
-        &show_options("example.missing.Symbol", None),
+        &show_options("example.missing.Symbol"),
     )
     .unwrap_err();
     let error = error.downcast_ref::<CliError>().unwrap();
@@ -333,12 +285,15 @@ fn source_resolver_uses_the_selected_artifact() {
         "com.google.gson.Gson",
         &project.project_dir,
         gson,
+        "com/google/gson/Gson.java",
         Decompiler::Cfr,
         None,
         true,
     )
     .unwrap();
-    assert_eq!(source.gav, gson.gav);
+    assert!(
+        matches!(source, classpath_surfer::model::SourceProvider::SourceJar {content,..} if content.contains("class Gson"))
+    );
 }
 
 #[test]
@@ -354,9 +309,9 @@ fn locator_reads_method_line_numbers() {
         classpath_surfer::parser::jar::extract_entry(&gson.jar_path, "com/google/gson/Gson.class")
             .unwrap();
     let locator = classpath_surfer::source::locator::find_method_line_from_classfile;
-    assert!(locator(&bytes, "fromJson").is_some());
-    assert!(locator(&bytes, "<init>").is_some());
-    assert!(locator(&bytes, "nonExistentMethod").is_none());
+    assert!(locator(&bytes, "fromJson", None).is_some());
+    assert!(locator(&bytes, "<init>", None).is_some());
+    assert!(locator(&bytes, "nonExistentMethod", None).is_none());
 }
 
 #[test]
@@ -366,11 +321,9 @@ fn repeated_find_results_have_identical_order() {
         query: None,
         symbol_types: &[SymbolKind::Class],
         limit: 100,
-        offset: 0,
         dependency: Some("com.google.code.gson:gson:*"),
         access_levels: &[AccessLevel::Public],
         jars: None,
-        package: None,
     };
     let first = cli::find::run(&project.project_dir, &query, None).unwrap();
     let second = cli::find::run(&project.project_dir, &query, None).unwrap();

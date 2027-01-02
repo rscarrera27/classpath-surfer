@@ -5,26 +5,21 @@ use serde::Serialize;
 use super::{AccessLevel, SearchResult, SourceOrigin, SymbolKind};
 use crate::manifest::ResolutionFailure;
 
-/// Symbol search filters. The CLI exposes all fields except `offset`, `jars`,
-/// and `package`; `jars` is derived from the selected manifest classpath.
+/// Case-sensitive FQN filters scoped to the selected classpath.
 #[derive(Debug)]
 pub struct SearchQuery<'a> {
-    /// Symbol name, exact FQN, or glob. `None` lists every symbol.
+    /// Parameter-free FQN or glob. `None` lists every symbol.
     pub query: Option<&'a str>,
     /// Symbol kinds to include; empty means every kind.
     pub symbol_types: &'a [SymbolKind],
     /// Maximum number of returned rows.
     pub limit: usize,
-    /// Internal pagination offset retained for library callers and benchmarks.
-    pub offset: usize,
     /// GAV glob filter.
     pub dependency: Option<&'a str>,
     /// Visibility levels to include; empty means every level.
     pub access_levels: &'a [AccessLevel],
     /// Exact JAR paths selected through the manifest.
     pub jars: Option<&'a [String]>,
-    /// Internal package filter retained for library compatibility.
-    pub package: Option<&'a str>,
 }
 
 impl<'a> SearchQuery<'a> {
@@ -34,11 +29,9 @@ impl<'a> SearchQuery<'a> {
             query: Some(query),
             symbol_types: &[],
             limit: 20,
-            offset: 0,
             dependency: None,
             access_levels: &[],
             jars: None,
-            package: None,
         }
     }
 
@@ -54,52 +47,36 @@ impl<'a> SearchQuery<'a> {
 /// Structured output for `find`.
 #[derive(Debug, Serialize)]
 pub struct SearchOutput {
-    /// Original symbol query.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    /// Dependency filter.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dependency: Option<String>,
-    /// Exact classpath filter.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub classpath: Option<String>,
-    /// GAVs matched by the dependency glob.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub matched_gavs: Option<Vec<String>>,
     /// Total matches before limiting.
     pub total_matches: usize,
-    /// Applied result limit.
-    pub limit: usize,
     /// Whether more matches are available.
     pub has_more: bool,
-    /// Deterministically ordered symbol rows.
+    /// One row per matched symbol in search order.
     pub results: Vec<SearchResult>,
 }
 
 /// Structured output for `show`.
 #[derive(Debug, Serialize)]
 pub struct ShowOutput {
-    /// Requested class or member FQN.
+    /// Resolved class or member reference including method parameters.
+    #[serde(rename = "symbol")]
     pub fqn: String,
     /// Coordinates of the selected artifact.
     pub gav: String,
-    /// Selected binary JAR.
-    pub jar: String,
-    /// Member name, or `None` for a class.
+    /// Exact classpath used to select the source.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub symbol_name: Option<String>,
-    /// Source view.
-    pub primary: SourceView,
-    /// Optional secondary source view.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub secondary: Option<SourceView>,
+    pub classpath: Option<String>,
+    /// Source text and origin.
+    #[serde(flatten)]
+    pub view: SourceView,
 }
 
-/// Visible source range metadata, omitted from JSON.
-#[derive(Debug)]
+/// One-based line numbers in the original source.
+#[derive(Debug, Serialize)]
 pub struct FocusInfo {
-    /// Target declaration line in the original source.
-    pub symbol_line: usize,
+    /// Estimated symbol location in the original source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol_line: Option<usize>,
     /// First visible 1-based line.
     pub start_line: usize,
     /// Last visible 1-based line, inclusive.
@@ -119,9 +96,10 @@ pub struct SourceView {
     #[serde(flatten)]
     pub source: SourceOrigin,
     /// Number of visible lines.
-    pub line_count: usize,
-    /// Original source range used by the text renderer.
     #[serde(skip)]
+    pub line_count: usize,
+    /// Source excerpt location. Absent for full files without a reliable location.
+    #[serde(flatten)]
     pub focus: Option<FocusInfo>,
 }
 
@@ -136,34 +114,4 @@ pub struct SyncOutput {
     pub symbols_indexed: usize,
     /// Gradle classpath resolution failures recorded in the new manifest.
     pub failures: Vec<ResolutionFailure>,
-}
-
-/// Structured output for `deps`.
-#[derive(Debug, Serialize)]
-pub struct DepsOutput {
-    /// Optional substring or glob query.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    /// Exact classpath filter.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub classpath: Option<String>,
-    /// Total matching artifacts before limiting.
-    pub total_count: usize,
-    /// Applied limit.
-    pub limit: usize,
-    /// Whether more artifacts are available.
-    pub has_more: bool,
-    /// Matching artifacts in stable GAV/JAR order.
-    pub dependencies: Vec<DepInfo>,
-}
-
-/// A dependency artifact returned by `deps`.
-#[derive(Debug, Serialize)]
-pub struct DepInfo {
-    /// Maven coordinates or local artifact identifier.
-    pub gav: String,
-    /// Binary JAR path, disambiguating classifiers and local files.
-    pub jar: String,
-    /// Number of indexed symbols from this JAR.
-    pub symbol_count: usize,
 }

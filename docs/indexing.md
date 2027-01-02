@@ -1,6 +1,6 @@
 # classpath 인덱싱과 갱신
 
-`sync`는 Gradle로 현재 classpath를 해석한다. `find`, `show`, `deps`는 마지막 동기화 결과를 읽는다. 파일 변경 검사는 조회 시 경고를 표시하는 데만 사용한다.
+`sync`는 Gradle로 현재 classpath를 해석한다. `find`와 `show`는 마지막 동기화 결과를 읽는다. 파일 변경 검사는 조회 시 경고를 표시하는 데만 사용한다.
 
 ## 최초 설정과 조회
 
@@ -64,7 +64,7 @@ Artifact { gav, jar, sourceJar }
                     add_symbol_doc() ──▶ Tantivy document
 ```
 
-JAR 내용은 자주 바뀌지 않고 프로젝트가 사용하는 JAR 목록은 자주 바뀌므로 두 정보를 분리한다. 심볼 인덱스는 FQN, 이름, 종류, 접근 수준, 시그니처, JAR를 저장하고, 정확한 classpath와 해석 실패는 매니페스트가 관리한다.
+JAR 내용은 자주 바뀌지 않고 프로젝트가 사용하는 JAR 목록은 자주 바뀌므로 두 정보를 분리한다. 심볼 인덱스는 FQN, JVM 디스크립터, 종류, 접근 수준, 시그니처, JAR를 저장하고, 정확한 classpath와 해석 실패는 매니페스트가 관리한다.
 
 ## 소스 조인
 
@@ -106,10 +106,14 @@ Key: ("kotlinx.coroutines", "CoroutineScope.kt") → match
 
 | 카테고리 | 내용 | 용도 |
 |---------|------|------|
-| Identity | FQN, package, class name, JAR identity, GAV | 정확한 심볼 및 아티팩트 식별 |
+| Identity | 파라미터 없는 FQN, JAR identity, GAV | 정확한 심볼 및 아티팩트 식별 |
 | Kind/access | symbol kind, access level, access flags | 필터링과 결과 표시 |
-| Search | simple name, CamelCase 분리 토큰, reversed name/package | 이름·FQN·glob 검색 |
+| Search | `fqn`, `fqn_rev` | 전체 FQN 일치 및 접미사 glob 검색 |
 | Source/signature | JVM descriptor, Java/Kotlin signature, source metadata | `find` 시그니처와 `show` 소스 해석 |
+
+검색 순서를 유지하고 `--limit`을 적용한 뒤 각 심볼에 매니페스트의 classpath 목록과 JAR 경로를 붙인다. 같은 JAR가 여러 classpath에 속해도 한 심볼은 한 행만 차지한다. 같은 GAV의 서로 다른 JAR는 구분한다. 텍스트는 8열 TSV, JSON은 평면 `results[]` 배열이다.
+
+포맷 4에서 `find`는 `package.Class#member` 전체에 glob을 적용한다. 메서드는 저장된 JVM 디스크립터에서 파라미터 타입을 읽어 FQN에 붙인 뒤 `symbol`로 출력한다. `show`는 정확한 FQN으로 후보를 찾고 요청한 파라미터나 디스크립터로 좁힌다. 후보가 하나일 때만 해당 JAR의 소스를 열고 메서드 위치를 찾을 때도 디스크립터를 비교한다. 인덱스의 `source_path`로 소스 JAR에서 해당 파일만 읽는다. 위치가 불분명하거나 디컴파일한 경우 기본으로 전체 파일을 반환하며, 명시한 `--lines` 범위가 우선한다. 디컴파일 캐시는 클래스 바이트와 디컴파일러 JAR의 내용으로 검증하고 동기화 시 변경·삭제된 아티팩트의 캐시를 정리한다.
 
 classpath 배열은 심볼 문서의 필수 필드가 아니다. `--classpath` 필터는 매니페스트에서 선택한 JAR 집합을 먼저 적용한다.
 

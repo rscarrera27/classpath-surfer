@@ -6,7 +6,7 @@ Gradle Java/Kotlin 프로젝트의 의존성 심볼을 정확한 classpath 단�
 
 - 알파 단계 — API, CLI 인터페이스, 구현 세부 사항, 기술 스택 모두 자유롭게 변경 가능
 - 하위 호환성 보장 불필요, 과감한 리팩터링 환영
-- 현재 CLI는 코딩 에이전트와 자동화만 지원하며 `find`, `show`, `deps`, `sync` 네 커맨드만 제공
+- 현재 CLI는 코딩 에이전트와 자동화만 지원하며 `find`, `show`, `sync` 세 커맨드만 제공
 
 ## Build & Test
 
@@ -61,28 +61,28 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps  # 문서 빌드 검증
 ## CLI Contract
 
 ```text
-classpath-surfer find [NAME]   [--classpath] [--dependency] [--kind] [--access] [--limit]
-classpath-surfer show <FQN>    [--classpath] [--dependency] [--lines <START:END>]
-classpath-surfer deps [NAME]   [--classpath] [--limit]
-classpath-surfer sync          [--rebuild]
+classpath-surfer find [FQN_GLOB]      [--classpath] [--dependency] [--kind] [--access] [--limit]
+classpath-surfer show <GAV> <FQN_OR_SYMBOL> [--classpath] [--lines START:END]
+classpath-surfer sync                 [--rebuild]
 
-Global:                        [--project-dir] [--json]
+Global:                               [--project-dir] [--json]
 ```
 
 ### Classpath 및 버전 선택
 
 - `--classpath` 값은 `:app:runtimeClasspath`처럼 Gradle 프로젝트 경로와 configuration 이름의 정확한 조합이다.
-- 옵션이 없으면 수집한 모든 classpath를 조회한다.
+- `find`와 `show`에서 `--classpath`가 없으면 수집한 모든 classpath를 조회한다.
 - 알 수 없는 classpath는 유효한 값을 나열하는 오류로 처리한다.
 - Gradle 해석에 실패한 classpath도 빈 결과가 아니라 오류로 처리한다.
-- 모든 필터는 AND로 결합한다. `show`에서 여러 JAR가 일치하면 임의로 고르지 않고, 선택 가능한 명령을 모두 포함한 모호성 오류를 반환한다.
+- 모든 필터는 AND로 결합한다. `find`는 파라미터를 제외한 FQN 전체에 대소문자를 구분해 glob(`*`, `?`)을 적용한다. `--dependency`에도 glob을 허용한다.
+- `show`는 정확한 GAV와 심볼(FQN 또는 파라미터 포함)을 순서대로 받는다. `--classpath`는 선택 사항이다. `Class#member`가 유일하면 파라미터를 생략할 수 있다. 둘 이상의 심볼이 일치하면 임의로 고르지 않고, 선택 가능한 명령을 모두 포함한 모호성 오류를 반환한다.
 
 ### 출력
 
 - 데이터는 stdout, 진단·진행·경고·출력 제한 안내는 stderr로만 출력한다.
-- `find` 텍스트는 한 줄에 FQN, GAV, kind, signature를 탭으로 구분하여 이 순서로 출력한다.
-- `deps`는 한 줄에 GAV 하나씩 출력하며 `NAME`은 부분 문자열 또는 glob으로 해석한다.
-- `show`는 클래스 선언부부터 기본 200줄, 멤버는 앞뒤 각각 25줄을 출력한다. `--lines START:END`로 명시적 범위를 읽는다.
+- `find`는 헤더 없는 8열 TSV로 심볼당 한 행을 출력한다. 열 순서는 `gav`, `symbol`, `kind`, `signature`, `classpaths`, `jar`, `source_jar`, `source_path`이다. classpaths는 쉼표로 구분하고 소스 경로가 없으면 해당 열을 비워 둔다. JSON은 평면 `results[]` 배열이다.
+- `show`는 원본 클래스 선언부터 최대 200줄, 멤버는 앞뒤 각각 25줄을 출력한다. 디컴파일 결과나 위치를 모르는 파일은 기본으로 전체를 출력한다. `--lines START:END`는 1부터 세고 양 끝을 포함한다.
+- 소스 stdout에는 줄 번호를 붙이지 않는다. ANSI 색상은 터미널 stderr 진단에만 사용하며 `NO_COLOR`를 존중한다.
 - 결과 순서를 안정적으로 유지하고, 닫힌 파이프에서 패닉 없이 종료한다.
 - 구조화 출력은 `Serialize` 가능한 `XxxOutput`을 사용하고 JSON 필드는 snake_case로 유지한다.
 
@@ -96,7 +96,7 @@ Global:                        [--project-dir] [--json]
 
 ### Exit code
 
-- 0 = 성공. `find`와 `deps`의 빈 결과도 성공
+- 0 = 성공. `find`의 빈 결과도 성공
 - 1 = 일반 실패
 - 2 = 사용법 오류(잘못된 인자)
 - 3 = 리소스 없음(인덱스·매니페스트 없음/비호환, `show` 대상 없음 등)
@@ -106,7 +106,7 @@ Global:                        [--project-dir] [--json]
 - `proto/kotlin_metadata.proto` — Kotlin 메타데이터 protobuf 스키마(prost-build로 자동 생성)
 - `build.rs` — prost-build 설정(proto 컴파일)
 - `scripts/sync-kotlin-proto.sh` — upstream Kotlin proto 동기화 도우미
-- `src/cli/` — `find`, `show`, `deps`, `sync` 핸들러와 공통 인덱스/classpath 검증
+- `src/cli/` — `find`, `show`, `sync` 핸들러와 공통 인덱스/classpath 검증
 - `src/cli/render.rs` — 텍스트 렌더러
 - `src/error.rs` — 분류된 CLI 에러 타입(`CliError`: exit code, error_code, retryable)
 - `src/gradle/` — Gradle init script 및 실행기
@@ -120,7 +120,7 @@ Global:                        [--project-dir] [--json]
 - `src/staleness/` — 수집 설정과 `sync_hint_paths` 기반 변경 경고
 - `.claude-plugin/` — Claude Code 플러그인 매니페스트(`plugin.json`, `marketplace.json`)
 - `agents/classpath-surfer.md` — 통합 Claude Code 에이전트
-- `skills/classpath-surfer/SKILL.md` — 네 커맨드를 모두 다루는 통합 Claude Code 스킬
+- `skills/classpath-surfer/SKILL.md` — 세 커맨드를 모두 다루는 통합 Claude Code 스킬
 - `tests/common/mod.rs` — 테스트 공유 인프라(LazyLock 공유 인덱스, 헬퍼, 매크로)
 - `tests/unit.rs` — JDK 불필요 유닛 테스트
 - `tests/integration.rs` — 공유 인덱스 기반 읽기 전용 인테그레이션 테스트

@@ -23,6 +23,10 @@ pub struct CliError {
     pub retryable: bool,
     /// Suggested command for the agent to run to recover from this error.
     pub suggested_command: Option<String>,
+    /// Alternative commands when the user must choose a symbol.
+    pub suggested_commands: Vec<String>,
+    /// Known classpaths when an unknown name was supplied.
+    pub valid_classpaths: Option<Vec<String>>,
 }
 
 impl CliError {
@@ -34,6 +38,8 @@ impl CliError {
             message: msg.into(),
             retryable: false,
             suggested_command: None,
+            suggested_commands: Vec::new(),
+            valid_classpaths: None,
         }
     }
 
@@ -45,6 +51,8 @@ impl CliError {
             message: msg.into(),
             retryable: false,
             suggested_command: None,
+            suggested_commands: Vec::new(),
+            valid_classpaths: None,
         }
     }
 
@@ -56,6 +64,8 @@ impl CliError {
             message: msg.into(),
             retryable: false,
             suggested_command: None,
+            suggested_commands: Vec::new(),
+            valid_classpaths: None,
         }
     }
 
@@ -67,6 +77,8 @@ impl CliError {
             message: msg.into(),
             retryable: true,
             suggested_command: None,
+            suggested_commands: Vec::new(),
+            valid_classpaths: None,
         }
     }
 
@@ -79,7 +91,24 @@ impl CliError {
 
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.message)?;
+        if let Some(names) = &self.valid_classpaths {
+            write!(f, "\nValid classpaths:")?;
+            if names.is_empty() {
+                write!(f, "\n  (none)")?;
+            }
+            for name in names {
+                write!(f, "\n  {name}")?;
+            }
+            write!(
+                f,
+                "\nIf the classpath was recently added or changed, run `classpath-surfer sync` and retry."
+            )?;
+        }
+        for command in &self.suggested_commands {
+            write!(f, "\n  {command}")?;
+        }
+        Ok(())
     }
 }
 

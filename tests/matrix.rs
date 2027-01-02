@@ -28,10 +28,10 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
     let reader = IndexReader::open(&index_dir).expect("index should be readable");
 
     // ImmutableList (guava, app module)
-    let (results, _count, _) = reader
+    let (results, _count) = reader
         .search(&SearchQuery {
             limit: 10,
-            ..SearchQuery::with_types("ImmutableList", &[SymbolKind::Class])
+            ..SearchQuery::with_types("*.ImmutableList", &[SymbolKind::Class])
         })
         .expect("search should succeed");
     assert!(
@@ -40,10 +40,10 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
     );
 
     // StringUtils (commons-lang3, lib module)
-    let (results, _count, _) = reader
+    let (results, _count) = reader
         .search(&SearchQuery {
             limit: 10,
-            ..SearchQuery::with_types("StringUtils", &[SymbolKind::Class])
+            ..SearchQuery::with_types("*.StringUtils", &[SymbolKind::Class])
         })
         .expect("search should succeed");
     assert!(
@@ -52,10 +52,10 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
     );
 
     // Gson (gson, app module)
-    let (results, _count, _) = reader
+    let (results, _count) = reader
         .search(&SearchQuery {
             limit: 10,
-            ..SearchQuery::with_types("Gson", &[SymbolKind::Class])
+            ..SearchQuery::with_types("*.Gson", &[SymbolKind::Class])
         })
         .expect("search should succeed");
     assert!(
@@ -82,10 +82,10 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
     // --- Kotlin metadata verification ---
 
     // 1. Kotlin class should be searchable
-    let (results, _count, _) = reader
+    let (results, _count) = reader
         .search(&SearchQuery {
             limit: 10,
-            ..SearchQuery::with_types("CoroutineScope", &[SymbolKind::Class])
+            ..SearchQuery::with_types("*.CoroutineScope", &[SymbolKind::Class])
         })
         .expect("search should succeed");
     assert!(
@@ -111,10 +111,10 @@ fn run_matrix_test(java_home: &std::path::Path, jdk_version: &str, gradle_versio
     );
 
     // 4. Kotlin methods should be searchable with signatures
-    let (results, _count, _) = reader
+    let (results, _count) = reader
         .search(&SearchQuery {
             limit: 100,
-            ..SearchQuery::with_types("cancel", &[SymbolKind::Method])
+            ..SearchQuery::with_types("*#cancel", &[SymbolKind::Method])
         })
         .expect("search should succeed");
     let kotlin_methods: Vec<_> = results
@@ -231,7 +231,7 @@ dependencies {
         run(args);
         let reader = IndexReader::open(&project.join(".classpath-surfer/index")).unwrap();
         let find = |name: &str| {
-            let (rows, count, _) = reader
+            let (rows, count) = reader
                 .search(&SearchQuery::with_types(name, &[SymbolKind::Class]))
                 .unwrap();
             assert_eq!(count, 1, "Gradle {gradle}, Boot {boot}: {name}");

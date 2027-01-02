@@ -1,4 +1,4 @@
-//! Handlers for the four agent-first commands: `find`, `show`, `deps`, and `sync`.
+//! Handlers for the three agent-first commands: `find`, `show`, and `sync`.
 
 use std::path::Path;
 
@@ -8,8 +8,6 @@ use crate::error::CliError;
 use crate::manifest::ClasspathManifest;
 use crate::staleness;
 
-/// List dependency artifacts.
-pub mod deps;
 /// Find symbols.
 pub mod find;
 /// Text renderers.
@@ -58,12 +56,12 @@ pub fn require_manifest(project_dir: &Path) -> Result<ClasspathManifest> {
     })?;
     match staleness::buildfiles::check_build_files(project_dir) {
         Ok(false) => {}
-        Ok(true) => {
-            eprintln!("warning: The index may be stale. Run `classpath-surfer sync` to refresh it.")
-        }
-        Err(error) => eprintln!(
+        Ok(true) => crate::output::warning(format_args!(
+            "warning: The index may be stale. Run `classpath-surfer sync` to refresh it."
+        )),
+        Err(error) => crate::output::warning(format_args!(
             "warning: Cannot check index freshness: {error:#}. The index may be stale. Run `classpath-surfer sync` to refresh it."
-        ),
+        )),
     }
     Ok(manifest)
 }

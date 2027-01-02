@@ -2,11 +2,11 @@
 //!
 //! Gradle exports exact project/configuration classpaths into a normalized JAR
 //! manifest. Classfiles are parsed into a Tantivy index keyed by JAR, and the
-//! `find`, `show`, `deps`, and `sync` handlers expose bounded text or JSON output.
+//! `find`, `show`, and `sync` handlers expose bounded text or JSON output.
 
 #![deny(missing_docs)]
 
-/// Four CLI command handlers and shared freshness checks.
+/// CLI command handlers and shared freshness checks.
 pub mod cli;
 /// Per-project decompiler and Gradle settings.
 pub mod config;

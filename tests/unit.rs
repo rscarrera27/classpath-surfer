@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use classpath_surfer::cli;
 use classpath_surfer::error::CliError;
 use classpath_surfer::manifest::{ArtifactInfo, ClasspathManifest, ResolutionFailure};
-use classpath_surfer::model::{GlobShape, SearchQuery, classify_glob, reverse_str};
+use classpath_surfer::model::SearchQuery;
 
 fn artifact(gav: &str, jar: &str) -> ArtifactInfo {
     ArtifactInfo {
@@ -89,8 +89,8 @@ fn manifest_selects_exact_classpath_and_fails_closed() {
         .unwrap_err();
     let unknown = unknown.downcast_ref::<CliError>().unwrap();
     assert_eq!(unknown.error_code, "UNKNOWN_CLASSPATH");
-    assert!(unknown.message.contains(":app:compileClasspath"));
-    assert!(unknown.message.contains(":app:runtimeClasspath"));
+    assert!(unknown.to_string().contains(":app:compileClasspath"));
+    assert!(unknown.to_string().contains(":app:runtimeClasspath"));
 
     for classpath in [Some(":app:runtimeClasspath"), None] {
         let error = index.select_artifacts(classpath).unwrap_err();
@@ -281,22 +281,6 @@ fn export_configuration_changes_mark_index_stale_selectively() {
 }
 
 #[test]
-fn glob_helpers_cover_prefix_suffix_and_wildcards() {
-    assert_eq!(classify_glob("Foo*"), GlobShape::Prefix);
-    assert_eq!(classify_glob("*List"), GlobShape::Suffix);
-    assert_eq!(classify_glob("*Foo*"), GlobShape::Mixed);
-    assert!(classpath_surfer::model::matches_glob_pattern(
-        "com.google.guava:guava:33.0-jre",
-        "com.google.*:guava:*"
-    ));
-    assert!(classpath_surfer::model::matches_glob_pattern(
-        "io.netty:netty-all:4.1",
-        "*:netty-?ll:*"
-    ));
-    assert_eq!(reverse_str("ImmutableList"), "tsiLelbatummI");
-}
-
-#[test]
 fn find_without_index_suggests_sync() {
     let temp = tempfile::tempdir().unwrap();
     let error = cli::find::run(temp.path(), &SearchQuery::simple("Foo"), None).unwrap_err();
@@ -307,28 +291,6 @@ fn find_without_index_suggests_sync() {
         error.suggested_command.as_deref(),
         Some("classpath-surfer sync")
     );
-}
-
-#[test]
-fn search_result_serializes_jar_without_symbol_classpaths() {
-    use classpath_surfer::model::{SearchResult, SignatureDisplay, SymbolKind};
-    let result = SearchResult {
-        gav: "example:lib:1".into(),
-        jar: "/lib.jar".into(),
-        symbol_kind: SymbolKind::Class,
-        fqn: "example.Library".into(),
-        simple_name: "Library".into(),
-        signature: SignatureDisplay {
-            java: "public class Library".into(),
-            kotlin: None,
-        },
-        access_flags: "public".into(),
-        source: "source_jar".into(),
-        source_language: None,
-    };
-    let json = serde_json::to_value(result).unwrap();
-    assert_eq!(json["jar"], "/lib.jar");
-    assert!(json.get("classpaths").is_none());
 }
 
 #[test]
@@ -358,12 +320,12 @@ fn jar_filter_precedes_pagination_and_stable_tie_breaking() {
     query.limit = 1;
     assert_eq!(reader.search(&query).unwrap().1, 1);
     query.limit = 0;
-    let (rows, total, _) = reader.search(&query).unwrap();
+    let (rows, total) = reader.search(&query).unwrap();
     assert_eq!((rows.len(), total), (0, 1));
 
     query.jars = None;
     query.limit = 20;
-    let (rows, total, _) = reader.search(&query).unwrap();
+    let (rows, total) = reader.search(&query).unwrap();
     assert_eq!(total, 2);
     assert_eq!(rows[0].gav, "a:lib:1");
     assert_eq!(rows[1].gav, "z:lib:1");
@@ -376,22 +338,26 @@ fn deleted_jar_is_absent_from_term_lists() {
     let schema = build_schema();
     let index = tantivy::Index::create_in_dir(dir.path(), schema.clone()).unwrap();
     let gav = schema.get_field("gav").unwrap();
-    let package = schema.get_field("package").unwrap();
     let mut writer = index
         .writer::<tantivy::TantivyDocument>(20_000_000)
         .unwrap();
     for name in ["removed", "kept"] {
-        writer
-            .add_document(tantivy::doc!(gav => name, package => name))
-            .unwrap();
+        writer.add_document(tantivy::doc!(gav => name)).unwrap();
     }
     writer.commit().unwrap();
     writer.delete_term(tantivy::Term::from_field_text(gav, "removed"));
     writer.commit().unwrap();
     let reader = IndexReader::open(dir.path()).unwrap();
-    let expected = vec![("kept".to_string(), 1)];
-    assert_eq!(reader.list_gavs().unwrap(), expected);
-    assert_eq!(reader.list_packages().unwrap(), expected);
+    for (name, total) in [("removed", 0), ("kept", 1)] {
+        let query = SearchQuery {
+            query: None,
+            dependency: Some(name),
+            ..SearchQuery::simple("*")
+        };
+        let (rows, count) = reader.search(&query).unwrap();
+        assert_eq!(count, total);
+        assert_eq!(rows.len(), total);
+    }
 }
 
 #[test]
@@ -499,4 +465,14 @@ fn default_hints_track_external_builds_and_ignore_generated_files() {
     assert!(!check_build_files(&project).unwrap());
     std::fs::write(project.join("app/gradle/libs.versions.toml"), "").unwrap();
     assert!(check_build_files(&project).unwrap());
+}
+
+#[test]
+fn method_references_use_erased_binary_types_and_arrays() {
+    use classpath_surfer::parser::descriptor::parameter_suffix;
+    assert_eq!(parameter_suffix("()V").unwrap(), "()");
+    assert_eq!(
+        parameter_suffix("(I[[B[Ljava/util/Map$Entry;Ljava/lang/String;)Z").unwrap(),
+        "(int,byte[][],java.util.Map$Entry[],java.lang.String)"
+    );
 }

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use classpath_surfer::cli;
@@ -28,22 +28,16 @@ struct Cli {
     command: Commands,
 }
 
-#[derive(Args)]
-struct SymbolFilters {
-    /// Exact Gradle classpath, such as :app:runtimeClasspath.
-    #[arg(long)]
-    classpath: Option<String>,
-
-    /// Dependency GAV glob.
-    #[arg(long)]
-    dependency: Option<String>,
-}
-
 #[derive(Subcommand)]
 enum Commands {
-    /// Find symbols by name, FQN, or glob.
+    /// Search case-sensitive FQNs using exact names or glob patterns.
+    ///
+    /// Headerless TSV columns: gav, symbol, kind, signature, classpaths, jar,
+    /// source_jar, source_path. Missing paths leave empty fields.
+    /// Use --json for structured results.
     Find {
-        /// Symbol name, FQN, or glob. Omit to list symbols.
+        /// FQN without parameters, e.g. '*.Gson#fromJson'. Omit to list symbols.
+        #[arg(value_name = "FQN_GLOB")]
         name: Option<String>,
 
         /// Symbol kinds (class, method, field), comma-separated.
@@ -58,35 +52,32 @@ enum Commands {
         #[arg(long, default_value_t = 20)]
         limit: usize,
 
-        #[command(flatten)]
-        filters: SymbolFilters,
-    },
-
-    /// Show bounded source for one uniquely matched symbol.
-    Show {
-        /// Class, method, or field FQN.
-        fqn: String,
-
-        /// Inclusive 1-based source range, START:END.
-        #[arg(long, value_parser = parse_lines)]
-        lines: Option<(usize, usize)>,
-
-        #[command(flatten)]
-        filters: SymbolFilters,
-    },
-
-    /// List dependencies, one GAV per line.
-    Deps {
-        /// GAV substring or glob.
-        name: Option<String>,
-
-        /// Exact Gradle classpath, such as :app:compileClasspath.
+        /// Exact Gradle classpath, e.g. :app:runtimeClasspath.
         #[arg(long)]
         classpath: Option<String>,
+        /// Dependency GAV or glob.
+        #[arg(long)]
+        dependency: Option<String>,
+    },
 
-        /// Maximum results.
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
+    /// Show source for exactly one class, method, or field.
+    Show {
+        /// Optionally restrict lookup to an exact Gradle classpath.
+        #[arg(long)]
+        classpath: Option<String>,
+        /// Exact GAV or local artifact identifier from a find result.
+        gav: String,
+        /// Exact FQN or symbol from find. No wildcards in this argument.
+        ///
+        /// Omit parameter types when the name is unique. Examples include
+        /// com.google.gson.Gson, 'com.google.gson.Gson#newBuilder' and
+        /// 'com.google.gson.Gson#fromJson(java.lang.String,java.lang.Class)'.
+        #[arg(value_name = "FQN_OR_SYMBOL")]
+        fqn: String,
+
+        /// Inclusive one-based range in the original or decompiled file.
+        #[arg(long, value_name="START:END", value_parser=parse_lines)]
+        lines: Option<(usize, usize)>,
     },
 
     /// Always run Gradle to resolve classpaths and update the index incrementally.
@@ -113,7 +104,7 @@ fn main() {
             if cli.json {
                 output::emit_json_error(&error);
             }
-            eprintln!("error: {error:#}");
+            output::failure(format_args!("error: {error:#}"));
             std::process::exit(1);
         }
     };
@@ -127,7 +118,7 @@ fn main() {
         if json {
             output::emit_json_error(&error);
         }
-        eprintln!("error: {error:#}");
+        output::failure(format_args!("error: {error:#}"));
         let exit_code = error
             .downcast_ref::<CliError>()
             .map(|error| error.exit_code)
@@ -144,7 +135,8 @@ fn dispatch(cli: Cli, project_dir: &std::path::Path) -> anyhow::Result<()> {
             kind,
             access,
             limit,
-            filters,
+            classpath,
+            dependency,
         } => {
             let access = if access.contains(&AccessLevel::All) {
                 Vec::new()
@@ -155,32 +147,31 @@ fn dispatch(cli: Cli, project_dir: &std::path::Path) -> anyhow::Result<()> {
                 query: name.as_deref(),
                 symbol_types: &kind,
                 limit,
-                offset: 0,
-                dependency: filters.dependency.as_deref(),
+                dependency: dependency.as_deref(),
                 access_levels: &access,
                 jars: None,
-                package: None,
             };
             render(
                 json,
-                cli::find::run(project_dir, &query, filters.classpath.as_deref()),
+                cli::find::run(project_dir, &query, classpath.as_deref()),
                 cli::render::find,
             )
         }
         Commands::Show {
             fqn,
+            classpath,
+            gav,
             lines,
-            filters,
         } => {
             let config = classpath_surfer::config::Config::load(project_dir)?;
             let options = cli::show::ShowOptions {
                 fqn: &fqn,
-                classpath: filters.classpath.as_deref(),
-                dependency: filters.dependency.as_deref(),
+                classpath: classpath.as_deref(),
+                gav: &gav,
+                lines,
                 decompiler: config.decompiler,
                 decompiler_jar: config.decompiler_jar.as_deref(),
                 no_decompile: config.no_decompile,
-                lines,
             };
             render(
                 json,
@@ -188,15 +179,6 @@ fn dispatch(cli: Cli, project_dir: &std::path::Path) -> anyhow::Result<()> {
                 cli::render::show,
             )
         }
-        Commands::Deps {
-            name,
-            classpath,
-            limit,
-        } => render(
-            json,
-            cli::deps::run(project_dir, name.as_deref(), classpath.as_deref(), limit),
-            cli::render::deps,
-        ),
         Commands::Sync { rebuild } => render(
             json,
             cli::sync::run(project_dir, rebuild),
@@ -220,17 +202,10 @@ fn render<T: Serialize>(
 }
 
 fn parse_lines(value: &str) -> Result<(usize, usize), String> {
-    let (start, end) = value
+    let range = value
         .split_once(':')
-        .ok_or_else(|| "expected START:END, for example 201:400".to_string())?;
-    let start = start
-        .parse::<usize>()
-        .map_err(|_| "START must be a positive integer".to_string())?;
-    let end = end
-        .parse::<usize>()
-        .map_err(|_| "END must be a positive integer".to_string())?;
-    if start == 0 || end < start {
-        return Err("expected 1 <= START <= END".to_string());
-    }
-    Ok((start, end))
+        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)));
+    range
+        .filter(|&(start, end)| start > 0 && start <= end)
+        .ok_or_else(|| "expected START:END with 1 <= START <= END".to_owned())
 }

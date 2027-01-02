@@ -14,17 +14,23 @@ use cafebabe::parse_class;
 
 /// Extract the 1-based source line of a method from classfile bytes.
 ///
-/// Parses the classfile, finds all methods matching `method_name`, and returns
-/// the minimum line number from their `LineNumberTable` attributes.
+/// When supplied, the JVM descriptor selects one method before inspecting line numbers.
+/// Name-only matching is reserved for field accessor discovery.
 ///
 /// Returns `None` if the method is not found, has no `Code` attribute
 /// (abstract/native), or was compiled without debug line info (`-g:none`).
-pub fn find_method_line_from_classfile(class_bytes: &[u8], method_name: &str) -> Option<usize> {
+pub fn find_method_line_from_classfile(
+    class_bytes: &[u8],
+    method_name: &str,
+    descriptor: Option<&str>,
+) -> Option<usize> {
     let class = parse_class(class_bytes).ok()?;
     let mut min_line: Option<u16> = None;
 
     for method in &class.methods {
-        if method.name.as_ref() != method_name {
+        if method.name.as_ref() != method_name
+            || descriptor.is_some_and(|desc| method.descriptor.to_string() != desc)
+        {
             continue;
         }
         for attr in &method.attributes {

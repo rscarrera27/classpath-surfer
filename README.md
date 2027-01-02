@@ -24,9 +24,9 @@ then search locally and read source from the CLI or [Claude Code](https://claude
 
 Which version of a library does `:app:runtimeClasspath` use? Where is a method declared? A Gradle cache can contain many versions of the same JAR, and different modules can resolve different versions.
 
-**classpath-surfer** uses [Tantivy](https://github.com/quickwit-oss/tantivy) to index the JARs Gradle resolves for each project and configuration. Search by symbol name, narrow the results to a classpath, and open the matching source. All three lookups run locally without starting Gradle.
+**classpath-surfer** uses [Tantivy](https://github.com/quickwit-oss/tantivy) to index the JARs Gradle resolves for each project and configuration. Search by symbol name, narrow the results to a classpath, and open the matching source. Both lookups run locally without starting Gradle.
 
-The four-command CLI is designed for coding agents and automation. It returns compact text by default and structured JSON with `--json`.
+The three-command CLI is designed for coding agents and automation. It returns compact text by default and structured JSON with `--json`.
 
 ## Quick Start
 
@@ -42,61 +42,65 @@ Homebrew also installs the shorter `cpsurf` alias. The examples below assume a G
 ```bash
 cd your-gradle-project
 classpath-surfer sync
-classpath-surfer deps gson --classpath :app:runtimeClasspath
-classpath-surfer find Gson --kind class --classpath :app:runtimeClasspath
-classpath-surfer show com.google.gson.Gson.fromJson --classpath :app:runtimeClasspath
+classpath-surfer find '*.Gson#fromJson' --classpath :app:runtimeClasspath
+classpath-surfer show com.google.code.gson:gson:2.11.0 'com.google.gson.Gson#fromJson(java.lang.String,java.lang.Class)'
 ```
 
-`sync` resolves dependencies and creates a local index. The next three commands identify the resolved version, find the class, and open the method source. Replace `:app:runtimeClasspath` with your project's classpath or omit the filter to search across modules.
+Run `sync` to build the index. Pick the GAV and symbol from a `find` row, then pass them to `show`. Use the version resolved in your project and quote the symbol including its parentheses.
 
 ## CLI
 
 ```text
-classpath-surfer find [NAME]   [--classpath] [--dependency] [--kind] [--access] [--limit]
-classpath-surfer show <FQN>    [--classpath] [--dependency] [--lines <START:END>]
-classpath-surfer deps [NAME]   [--classpath] [--limit]
-classpath-surfer sync          [--rebuild]
+classpath-surfer find [FQN_GLOB]      [--classpath] [--dependency] [--kind] [--access] [--limit]
+classpath-surfer show <GAV> <FQN_OR_SYMBOL> [--classpath] [--lines START:END]
+classpath-surfer sync                 [--rebuild]
 
-Global:                        [--project-dir] [--json]
+Global:                               [--project-dir] [--json]
 ```
 
-Use `--project-dir <PATH>` to select a Gradle root. All filters combine with AND. A classpath is a Gradle project path plus a configuration name, such as `:app:compileClasspath`. Without `--classpath`, lookups span every collected classpath, so a symbol may appear in several versions.
-
-### Check versions with `deps`
-
-Each line gives the group, artifact, and version (GAV) of a resolved module, or a local file identifier. Match a substring or a quoted glob. Both `deps` and `find` return up to 20 results by default.
-
-```bash
-classpath-surfer deps gson
-classpath-surfer deps "io.netty:*" --classpath :app:runtimeClasspath --limit 50
-```
+Use `--project-dir <PATH>` to select a Gradle root. All `find` filters combine with AND. Pass the exact Gradle project path and configuration to `--classpath` or omit it to search all collected classpaths.
 
 ### Find symbols with `find`
 
-Search by name, CamelCase token, fully qualified name (FQN), or glob. Omit the name to browse the symbols in a dependency. The index covers JVM languages including Java, Kotlin, Scala, Groovy, and Clojure.
+Match the entire fully qualified name (FQN) without parameters. Use `package.Class` or `package.Class#member`. Matching is case-sensitive. A quoted `*` matches zero or more characters and `?` matches one, including `.` and `#`. Omit the pattern to list all symbols that pass the filters.
 
 ```bash
-classpath-surfer find Immutable
+classpath-surfer find '*.Gson#fromJson'
 classpath-surfer find "com.google.common.collect.Immutable*" --kind class
-classpath-surfer find launch --kind method --dependency "org.jetbrains.kotlinx:*"
+classpath-surfer find '*#launch' --kind method --dependency 'org.jetbrains.kotlinx:*'
 classpath-surfer find --dependency "com.google.guava:guava:*" --access all --limit 10
 ```
 
 - `--kind` accepts `class`, `method`, and `field`. Separate multiple values with commas.
 - `--access` defaults to `public`. Use `protected`, `package-private`, `private`, a comma-separated list, or `all`.
-- Text columns are **FQN, GAV, kind, signature**, separated by tabs. JSON also exposes Kotlin signatures when decoded from `@kotlin.Metadata`.
+- `--dependency` accepts a GAV or glob.
+- Each symbol occupies one headerless TSV row. A symbol from the same JAR counts once across classpaths. The default `--limit` is 20 symbols.
+- The eight columns in order are `gav`, `symbol`, `kind`, `signature`, `classpaths`, `jar`, `source_jar`, `source_path`. Column 5 is comma-separated. Columns 7 and 8 stay empty when no source JAR is available.
+- `--json` returns `total_matches`, `has_more` and a flat `results` array. Each result has a `classpaths` array and omits unavailable source paths.
+
+Use a tab separator with `awk` to preserve spaces in signatures and paths. The first example selects method coordinates and symbols. The second selects source JARs and their internal file paths.
+
+```bash
+classpath-surfer find '*.Gson#*' | awk -F '\t' '$3 == "method" {print $1, $2}'
+classpath-surfer find '*.Gson' --kind class | awk -F '\t' '$7 != "" && $8 != "" {print $7, $8}'
+```
 
 ### Read source with `show`
 
-Pass the FQN from `find`. Use `--dependency` with the GAV to select a version. If multiple JARs match, `show` lists candidate commands. Narrow the query by dependency or exact classpath.
+Pass the first two `find` columns in order, quoting the symbol. Omit parameter types only when the name is unique. Optionally use `--classpath` to target a module or distinguish JARs sharing a GAV. Multiple matches return `AMBIGUOUS_SYMBOL` with available candidate commands in `suggested_commands` for JSON.
+
+- Use erased JVM parameter types such as `(java.lang.String,int[])`, or `()` for no arguments. Write nested classes as `Outer$Inner` and constructors as `Gson#Gson()`.
+- If a field and method share a name or methods differ only in return type, append a JVM descriptor as in `a.B#value:I` or `a.B#value:()I`.
 
 ```bash
-classpath-surfer show com.google.gson.Gson --dependency com.google.code.gson:gson:2.11.0
-classpath-surfer show com.google.gson.Gson.fromJson
-classpath-surfer show com.google.gson.Gson --lines 201:400
+classpath-surfer show com.google.code.gson:gson:2.11.0 'com.google.gson.Gson#newBuilder'
+classpath-surfer show com.google.code.gson:gson:2.11.0 'com.google.gson.Gson#fromJson(java.lang.String,java.lang.Class)'
+classpath-surfer show com.google.code.gson:gson:2.11.0 com.google.gson.Gson --classpath :app:runtimeClasspath --lines 201:400
 ```
 
-Classes start at the declaration and show up to 200 lines. Methods and fields include 25 lines on each side. `--lines START:END` uses inclusive, one-based source line numbers. If matching source is unavailable, `show` can decompile the class with CFR or Vineflower.
+Text stdout contains plain code without line numbers. Source origin and range go to stderr. JSON includes top-level `content`, `source` and `language`. Excerpts include `start_line`, `end_line` and `total_lines`. The optional `symbol_line` is an estimate.
+
+By default, read up to 200 lines from a class declaration or 25 lines on each side of a member. Decompiled output and files with no known position default to the whole file. Use `--lines START:END` for an inclusive, one-based range in either source or decompiled code.
 
 ### Refresh the index with `sync`
 
@@ -109,23 +113,22 @@ Run `classpath-surfer sync` after dependency changes or whenever a result looks 
 | Unknown classpath | Choose one of the listed project/configuration pairs. |
 | Resolution failure | Inspect stderr or JSON `failures` even after exit 0. Fix the Gradle issue and sync again. Queries that include failed classpaths return an error. |
 
-**Upgrading from 0.11.0** — Index format 3 is compatible. Run `sync` once to initialize file checks. Your existing configuration is preserved.
+**Upgrading to index format 4** — Run `sync` once to rebuild older indexes. Your configuration is preserved.
 
 ### JSON and automation
 
 Use `--json` for structured results and error details.
 
 ```bash
-classpath-surfer --json find Gson --classpath :app:runtimeClasspath --limit 20
-classpath-surfer --json show com.google.gson.Gson --lines 1:200
-classpath-surfer --project-dir /path/to/gradle-project --json deps gson
+classpath-surfer --json find '*.Gson' --kind class --classpath :app:runtimeClasspath --limit 20
+classpath-surfer --json show com.google.code.gson:gson:2.11.0 com.google.gson.Gson
 ```
 
-Only data goes to stdout. Diagnostics, match-count summaries, and truncation notices go to stderr. Result ordering is stable, and closing a pipe early does not cause a broken-pipe panic.
+Only data goes to stdout. Diagnostics, match-count summaries, and truncation notices go to stderr. Result ordering is stable, and closing a pipe early does not cause a broken-pipe panic. Only terminal diagnostics use color. Set `NO_COLOR` to disable it. Unknown classpath errors include `valid_classpaths` in JSON.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Success. `find` and `deps` also return 0 when they have no results |
+| 0 | Success. An empty `find` also returns 0 |
 | 1 | General failure |
 | 2 | Usage error, such as invalid arguments |
 | 3 | Missing resource, incompatible index, or no match for `show` |
@@ -143,9 +146,8 @@ In JSON mode, `sync` reports `full`, `incremental`, or `up_to_date`. The last va
 After installing the CLI and plugin, use the `/classpath-surfer` skill in [Claude Code](https://claude.ai/claude-code).
 
 ```text
-/classpath-surfer find Gson --classpath :app:runtimeClasspath
-/classpath-surfer show com.google.gson.Gson --lines 1:200
-/classpath-surfer deps gson
+/classpath-surfer find '*.Gson' --kind class --classpath :app:runtimeClasspath
+/classpath-surfer show com.google.code.gson:gson:2.11.0 com.google.gson.Gson
 /classpath-surfer sync
 ```
 
@@ -197,15 +199,17 @@ graph TD
     B --> B2["classpaths: exact project/configuration"]
     B --> B3["failures: resolution errors"]
     B1 --> C["cafebabe .class parsing\n+ Kotlin metadata"]
-    C --> D["Tantivy symbol index\nFQN · name · kind · signature · JAR"]
+    C --> D["Tantivy symbol index\nFQN · descriptor · kind · signature · JAR"]
     B2 --> E["classpath-aware filtering"]
     D --> E
-    E --> F1["find / deps"]
+    E --> F1["find"]
     E --> F2["show\nsource JAR or decompiler"]
 ```
 
 The exporter disables Gradle's configuration cache and Isolated Projects only for the extraction command. Normal builds keep their existing settings. The init script lives in `.classpath-surfer/` and loads only during export.
 
+
+`show` reads a single source JAR entry using its indexed path. Cached decompiled code is validated against the class bytes and decompiler JAR contents. Sync prunes entries for changed and removed JARs. A full rebuild clears the cache.
 ## Requirements
 
 - **Gradle 7.x, 8.x, and 9.x** JVM projects are supported. The CLI uses the project's `gradlew` when available and falls back to `gradle` on `PATH`.

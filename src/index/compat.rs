@@ -6,7 +6,7 @@ use std::path::Path;
 /// This includes exporter/parser/indexer behavior changes even when the schema is
 /// unchanged. Independent of the package version; releases before versioning have
 /// no marker.
-pub const INDEX_VERSION: u32 = 3;
+pub const INDEX_VERSION: u32 = 4;
 
 /// Missing or invalid markers require a full rebuild.
 pub(crate) fn stored_version(index_dir: &Path) -> std::io::Result<Option<u32>> {
@@ -36,14 +36,14 @@ pub const REQUIRED_FIELDS: &[&str] = &[
     "jar",
     "symbol_kind",
     "fqn",
-    "simple_name",
-    "name_parts",
+    "fqn_rev",
+    "descriptor",
     "signature_java",
     "signature_kotlin",
     "access_flags",
     "access_level",
     "source",
     "source_language",
-    "simple_name_rev",
-    "package_rev",
+    "source_path",
+    "source_file_name",
 ];

@@ -26,18 +26,8 @@ pub struct SchemaFields {
     pub symbol_kind: Field,
     /// Fully qualified symbol name.
     pub fqn: Field,
-    /// Java package.
-    pub package: Field,
-    /// Class name.
-    pub class_name: Field,
-    /// Unqualified symbol name.
-    pub simple_name: Field,
-    /// CamelCase-split search tokens.
-    pub name_parts: Field,
-    /// Reversed simple name.
-    pub simple_name_rev: Field,
-    /// Reversed package.
-    pub package_rev: Field,
+    /// Reversed FQN for suffix globs.
+    pub fqn_rev: Field,
     /// JVM descriptor.
     pub descriptor: Field,
     /// Java signature.
@@ -66,12 +56,7 @@ impl SchemaFields {
             jar: schema.get_field("jar").unwrap(),
             symbol_kind: schema.get_field("symbol_kind").unwrap(),
             fqn: schema.get_field("fqn").unwrap(),
-            package: schema.get_field("package").unwrap(),
-            class_name: schema.get_field("class_name").unwrap(),
-            simple_name: schema.get_field("simple_name").unwrap(),
-            name_parts: schema.get_field("name_parts").unwrap(),
-            simple_name_rev: schema.get_field("simple_name_rev").unwrap(),
-            package_rev: schema.get_field("package_rev").unwrap(),
+            fqn_rev: schema.get_field("fqn_rev").unwrap(),
             descriptor: schema.get_field("descriptor").unwrap(),
             signature_java: schema.get_field("signature_java").unwrap(),
             signature_kotlin: schema.get_field("signature_kotlin").unwrap(),
@@ -105,7 +90,7 @@ pub fn open_or_create_index(index_dir: &Path) -> Result<OpenIndexResult> {
                 schema_rebuilt: false,
             });
         }
-        eprintln!("Index schema outdated, rebuilding...");
+        crate::output::info(format_args!("Index schema outdated, rebuilding..."));
         drop(existing);
         std::fs::remove_dir_all(index_dir)?;
         std::fs::create_dir_all(index_dir)?;
@@ -164,7 +149,9 @@ pub fn index_artifact(
             let symbols = match classfile::extract_symbols(class_bytes, &artifact.gav) {
                 Ok(symbols) => symbols,
                 Err(error) => {
-                    eprintln!("warning: failed to parse {class_path}: {error}");
+                    crate::output::warning(format_args!(
+                        "warning: failed to parse {class_path}: {error}"
+                    ));
                     return;
                 }
             };
@@ -176,7 +163,10 @@ pub fn index_artifact(
                     }
                 }
                 if let Err(error) = add_symbol_doc(writer, fields, &symbol, &artifact.jar_key()) {
-                    eprintln!("warning: failed to add symbol {}: {error}", symbol.fqn);
+                    crate::output::warning(format_args!(
+                        "warning: failed to add symbol {}: {error}",
+                        symbol.fqn
+                    ));
                 } else {
                     count.fetch_add(1, Ordering::Relaxed);
                 }
@@ -201,12 +191,7 @@ fn add_symbol_doc(
         fields.jar => jar,
         fields.symbol_kind => symbol.symbol_kind.as_str(),
         fields.fqn => symbol.fqn.as_str(),
-        fields.package => symbol.package.as_str(),
-        fields.class_name => symbol.class_name.as_str(),
-        fields.simple_name => symbol.simple_name.as_str(),
-        fields.name_parts => symbol.name_parts.as_str(),
-        fields.simple_name_rev => crate::model::reverse_str(&symbol.simple_name),
-        fields.package_rev => crate::model::reverse_str(&symbol.package),
+        fields.fqn_rev => symbol.fqn.chars().rev().collect::<String>(),
         fields.descriptor => symbol.descriptor.as_str(),
         fields.signature_java => symbol.signature.java.as_str(),
         fields.signature_kotlin => symbol.signature.kotlin.as_deref().unwrap_or(""),

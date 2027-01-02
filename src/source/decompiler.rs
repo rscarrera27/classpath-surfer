@@ -55,16 +55,7 @@ pub fn decompile(
     decompiler: Decompiler,
     decompiler_jar: Option<&Path>,
 ) -> Result<String> {
-    let jar_path = decompiler_jar
-        .map(|p| p.to_path_buf())
-        .or_else(|| find_decompiler_jar(decompiler))
-        .filter(|path| path.is_file())
-        .ok_or_else(|| {
-            CliError::resource_not_found(
-                "DECOMPILER_NOT_FOUND",
-                format!("Cannot find the {decompiler} JAR. Set `decompiler_jar` in .classpath-surfer/config.json to a valid JAR path, or omit it and set {}.", decompiler.env_var()),
-            )
-        })?;
+    let jar_path = resolve_jar(decompiler, decompiler_jar)?;
 
     // Write class bytes to a temp file
     let temp_dir = tempfile::tempdir()?;
@@ -163,4 +154,22 @@ fn find_decompiler_jar(decompiler: Decompiler) -> Option<std::path::PathBuf> {
     }
 
     None
+}
+
+pub(crate) fn resolve_jar(
+    decompiler: Decompiler,
+    decompiler_jar: Option<&Path>,
+) -> Result<std::path::PathBuf> {
+    let jar_path = decompiler_jar
+        .map(|p| p.to_path_buf())
+        .or_else(|| find_decompiler_jar(decompiler))
+        .filter(|path| path.is_file())
+        .ok_or_else(|| {
+            CliError::resource_not_found(
+                "DECOMPILER_NOT_FOUND",
+                format!("Cannot find the {decompiler} JAR. Set `decompiler_jar` in .classpath-surfer/config.json to a valid JAR path, or omit it and set {}.", decompiler.env_var()),
+            )
+        })?;
+
+    Ok(jar_path)
 }

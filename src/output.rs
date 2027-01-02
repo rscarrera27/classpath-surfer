@@ -25,8 +25,18 @@ pub fn emit_json_error(error: &anyhow::Error) -> ! {
         "error": format!("{error:#}"),
         "retryable": retryable,
     });
+    if let Some(error) = cli_error
+        && let Some(names) = &error.valid_classpaths
+    {
+        value["valid_classpaths"] = serde_json::json!(names);
+        value["error"] = serde_json::json!(error.message);
+    }
     if let Some(command) = cli_error.and_then(|error| error.suggested_command.as_deref()) {
         value["suggested_command"] = serde_json::Value::String(command.to_string());
+    }
+    if let Some(error) = cli_error.filter(|e| !e.suggested_commands.is_empty()) {
+        value["error"] = serde_json::json!(error.message);
+        value["suggested_commands"] = serde_json::json!(error.suggested_commands);
     }
     if let Ok(json) = serde_json::to_vec(&value) {
         let _ = std::io::stdout().write_all(&json);
@@ -42,4 +52,31 @@ pub fn is_broken_pipe(error: &anyhow::Error) -> bool {
             .downcast_ref::<std::io::Error>()
             .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
     })
+}
+
+/// Print an informational message to stderr, with color only on a terminal.
+pub fn info(message: std::fmt::Arguments<'_>) {
+    diagnostic("36", message);
+}
+
+/// Print a warning to stderr.
+pub fn warning(message: std::fmt::Arguments<'_>) {
+    diagnostic("33", message);
+}
+
+/// Print a failure to stderr.
+pub fn failure(message: std::fmt::Arguments<'_>) {
+    diagnostic("31", message);
+}
+
+fn diagnostic(color: &str, message: std::fmt::Arguments<'_>) {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+    {
+        eprintln!("\x1b[{color}m{message}\x1b[0m");
+    } else {
+        eprintln!("{message}");
+    }
 }

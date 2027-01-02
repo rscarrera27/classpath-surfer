@@ -135,9 +135,9 @@ pub(crate) fn save(project: &Path, dirs: BTreeSet<PathBuf>) -> Result<()> {
             if path.try_exists()? {
                 std::fs::remove_file(path)?;
             }
-            eprintln!(
+            crate::output::warning(format_args!(
                 "warning: Could not record sync_hint_paths: {error:#}. Check .classpath-surfer/config.json and file permissions."
-            );
+            ));
             return Ok(());
         }
     };

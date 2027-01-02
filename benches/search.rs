@@ -88,10 +88,10 @@ fn bench_search(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("search");
 
-    group.bench_function("simple", |b| {
+    group.bench_function("glob_fqn_suffix", |b| {
         b.iter(|| {
             let _ = reader
-                .search(&SearchQuery::simple("ImmutableList"))
+                .search(&SearchQuery::simple("*.ImmutableList"))
                 .unwrap();
         });
     });
@@ -106,9 +106,9 @@ fn bench_search(c: &mut Criterion) {
         });
     });
 
-    group.bench_function("glob_simple_name", |b| {
+    group.bench_function("glob_fqn_mixed", |b| {
         b.iter(|| {
-            let _ = reader.search(&SearchQuery::simple("Immutable*")).unwrap();
+            let _ = reader.search(&SearchQuery::simple("*.Immutable*")).unwrap();
         });
     });
 
@@ -116,7 +116,7 @@ fn bench_search(c: &mut Criterion) {
         b.iter(|| {
             let _ = reader
                 .search(&SearchQuery::with_types(
-                    "ImmutableList",
+                    "*.ImmutableList",
                     &[SymbolKind::Class],
                 ))
                 .unwrap();
@@ -128,7 +128,7 @@ fn bench_search(c: &mut Criterion) {
             let _ = reader
                 .search(&SearchQuery {
                     dependency: Some("com.google.guava:guava:33.4.0-jre"),
-                    ..SearchQuery::simple("ImmutableList")
+                    ..SearchQuery::simple("*.ImmutableList")
                 })
                 .unwrap();
         });

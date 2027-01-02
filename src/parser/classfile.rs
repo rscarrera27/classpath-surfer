@@ -53,7 +53,6 @@ pub fn extract_symbols(class_bytes: &[u8], gav: &str) -> Result<Vec<SymbolDoc>> 
     let package = package_from_fqn(&fqn);
     let class_access = format_class_access(&class);
     let class_access_level = class_access_level(&class);
-    let name_parts = split_camel_case(&simple_class);
 
     // A1: Extract SourceFile attribute for source language detection
     let source_file_name = extract_source_file_name(&class);
@@ -94,9 +93,6 @@ pub fn extract_symbols(class_bytes: &[u8], gav: &str) -> Result<Vec<SymbolDoc>> 
         symbol_kind: SymbolKind::Class,
         fqn: fqn.clone(),
         package: package.clone(),
-        class_name: simple_class.clone(),
-        simple_name: simple_class.clone(),
-        name_parts: name_parts.clone(),
         descriptor: String::new(),
         signature: SignatureDisplay {
             java: format_class_display(&class, &class_access, &simple_class),
@@ -119,12 +115,12 @@ pub fn extract_symbols(class_bytes: &[u8], gav: &str) -> Result<Vec<SymbolDoc>> 
         let method_name = method.name.as_ref();
         let is_constructor = method_name == "<init>";
         let display_name = if is_constructor {
-            simple_class.clone()
+            simple_class.rsplit('.').next().unwrap().to_owned()
         } else {
             method_name.to_string()
         };
 
-        let method_fqn = format!("{fqn}.{display_name}");
+        let method_fqn = format!("{fqn}#{display_name}");
         let access = format_method_access(method);
         let m_access_level = method_access_level(method);
         let desc = method.descriptor.to_string();
@@ -137,9 +133,6 @@ pub fn extract_symbols(class_bytes: &[u8], gav: &str) -> Result<Vec<SymbolDoc>> 
             symbol_kind: SymbolKind::Method,
             fqn: method_fqn,
             package: package.clone(),
-            class_name: simple_class.clone(),
-            simple_name: display_name.clone(),
-            name_parts: split_camel_case(&display_name),
             descriptor: desc.to_string(),
             signature: SignatureDisplay {
                 java: descriptor::format_method_display(&access, &simple_class, method_name, &desc),
@@ -161,7 +154,7 @@ pub fn extract_symbols(class_bytes: &[u8], gav: &str) -> Result<Vec<SymbolDoc>> 
         }
 
         let field_name = field.name.as_ref().to_string();
-        let field_fqn = format!("{fqn}.{field_name}");
+        let field_fqn = format!("{fqn}#{field_name}");
         let access = format_field_access(field);
         let f_access_level = field_access_level(field);
         let desc = field.descriptor.to_string();
@@ -174,9 +167,6 @@ pub fn extract_symbols(class_bytes: &[u8], gav: &str) -> Result<Vec<SymbolDoc>> 
             symbol_kind: SymbolKind::Field,
             fqn: field_fqn,
             package: package.clone(),
-            class_name: simple_class.clone(),
-            simple_name: field_name.clone(),
-            name_parts: split_camel_case(&field_name),
             descriptor: desc.to_string(),
             signature: SignatureDisplay {
                 java: descriptor::format_field_display(&access, &field_name, &desc),
@@ -436,57 +426,9 @@ fn format_field_access(field: &FieldInfo) -> String {
     parts.join(" ")
 }
 
-/// Split a CamelCase identifier into space-separated words.
-///
-/// # Examples
-///
-/// ```
-/// use classpath_surfer::parser::classfile::split_camel_case;
-///
-/// assert_eq!(split_camel_case("ImmutableList"), "Immutable List");
-/// assert_eq!(split_camel_case("parseJSON"), "parse JSON");
-/// ```
-pub fn split_camel_case(name: &str) -> String {
-    let mut words = Vec::new();
-    let mut current = String::new();
-
-    let chars: Vec<char> = name.chars().collect();
-    for i in 0..chars.len() {
-        let c = chars[i];
-        if i > 0 && c.is_uppercase() {
-            let prev = chars[i - 1];
-            let next_is_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
-            // Split before uppercase if previous was lowercase,
-            // or if previous was uppercase and next is lowercase (e.g., "parseJSON" → "parse JSON")
-            if (prev.is_lowercase() || (prev.is_uppercase() && next_is_lower))
-                && !current.is_empty()
-            {
-                words.push(current);
-                current = String::new();
-            }
-        }
-        current.push(c);
-    }
-    if !current.is_empty() {
-        words.push(current);
-    }
-
-    words.join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_split_camel_case() {
-        assert_eq!(split_camel_case("ImmutableList"), "Immutable List");
-        assert_eq!(split_camel_case("parseJSON"), "parse JSON");
-        assert_eq!(split_camel_case("XMLParser"), "XML Parser");
-        assert_eq!(split_camel_case("simple"), "simple");
-        assert_eq!(split_camel_case("A"), "A");
-        assert_eq!(split_camel_case("getHTTPSUrl"), "get HTTPS Url");
-    }
 
     #[test]
     fn test_simple_name_from_fqn() {

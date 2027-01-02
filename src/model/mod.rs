@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignatureDisplay {
     /// Human-readable Java-style signature (e.g. `public static ImmutableList of(Object arg0)`).
-    #[serde(rename = "signature_java")]
+    #[serde(rename = "signature")]
     pub java: String,
     /// Kotlin-style signature (e.g. `suspend fun fetch(): Data`), present only for Kotlin classes.
     #[serde(rename = "signature_kotlin")]
@@ -176,99 +176,12 @@ impl SourceOrigin {
     }
 }
 
-/// Test whether a string matches a glob pattern.
-///
-/// `*` matches any sequence of characters; `?` matches exactly one character.
-/// All other characters are matched literally (case-sensitive).
-///
-/// # Examples
-///
-/// ```
-/// use classpath_surfer::model::matches_glob_pattern;
-/// assert!(matches_glob_pattern("com.google.guava:guava:33.0-jre", "com.google.*:*"));
-/// assert!(matches_glob_pattern("io.netty:netty-all:4.1", "*:netty-*:*"));
-/// assert!(!matches_glob_pattern("io.netty:netty-all:4.1", "com.google.*:*"));
-/// assert!(matches_glob_pattern("com.google.guava:guava:33.0-jre", "com.google.?uava:*"));
-/// ```
-pub fn matches_glob_pattern(text: &str, pattern: &str) -> bool {
-    let regex_str = glob_to_regex(pattern);
-    regex::Regex::new(&regex_str)
-        .map(|re| re.is_match(text))
-        .unwrap_or(false)
-}
-
-/// Convert a glob pattern to an anchored regex string (`^...$`).
-fn glob_to_regex(pattern: &str) -> String {
-    let escaped = regex::escape(pattern);
-    format!("^{}$", escaped.replace(r"\*", ".*").replace(r"\?", "."))
-}
-
 /// Convert a glob pattern to an unanchored regex for Tantivy `RegexQuery`.
 ///
 /// Tantivy `RegexQuery` matches against the full term, so anchors are unnecessary.
 pub fn glob_to_tantivy_regex(pattern: &str) -> String {
     let escaped = regex::escape(pattern);
     escaped.replace(r"\*", ".*").replace(r"\?", ".")
-}
-
-/// Shape of a glob pattern based on wildcard positions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GlobShape {
-    /// Glob characters only at the end (e.g., `Foo*`, `com.google.*`).
-    Prefix,
-    /// Glob characters only at the start (e.g., `*List`, `*.collect`).
-    Suffix,
-    /// Glob characters in multiple positions or interior (e.g., `*Foo*`, `F*o`).
-    Mixed,
-}
-
-/// Classify a glob pattern by the position of its wildcard characters.
-///
-/// Only meaningful when the pattern contains at least one `*` or `?`.
-///
-/// ```
-/// use classpath_surfer::model::{GlobShape, classify_glob};
-/// assert_eq!(classify_glob("Foo*"), GlobShape::Prefix);
-/// assert_eq!(classify_glob("*List"), GlobShape::Suffix);
-/// assert_eq!(classify_glob("*Foo*"), GlobShape::Mixed);
-/// ```
-pub fn classify_glob(pattern: &str) -> GlobShape {
-    let chars: Vec<char> = pattern.chars().collect();
-    let first_literal = chars.iter().position(|c| *c != '*' && *c != '?');
-    let last_literal = chars.iter().rposition(|c| *c != '*' && *c != '?');
-    let first_glob = chars.iter().position(|c| *c == '*' || *c == '?');
-    let last_glob = chars.iter().rposition(|c| *c == '*' || *c == '?');
-
-    match (first_literal, last_literal, first_glob, last_glob) {
-        (Some(fl), Some(ll), Some(fg), Some(lg)) => {
-            if fg > ll {
-                // All globs come after all literals: Foo*, com.google.*
-                GlobShape::Prefix
-            } else if lg < fl {
-                // All globs come before all literals: *List, *.collect
-                GlobShape::Suffix
-            } else {
-                // Globs and literals are interleaved: *Foo*, F*o, *Foo?
-                GlobShape::Mixed
-            }
-        }
-        // All globs, no literals (e.g., "*", "**", "*?")
-        (None, None, Some(_), Some(_)) => GlobShape::Suffix,
-        _ => GlobShape::Mixed,
-    }
-}
-
-/// Reverse a string by Unicode code points.
-///
-/// Sufficient for JVM identifiers which consist of BMP characters
-/// without combining marks.
-///
-/// ```
-/// use classpath_surfer::model::reverse_str;
-/// assert_eq!(reverse_str("Hello"), "olleH");
-/// ```
-pub fn reverse_str(s: &str) -> String {
-    s.chars().rev().collect()
 }
 
 /// Format a source language string (lowercase) into a capitalized display name.
@@ -371,12 +284,6 @@ pub struct SymbolDoc {
     pub fqn: String,
     /// Java package name (e.g. `com.google.common.collect`).
     pub package: String,
-    /// Simple class name, with inner-class `$` replaced by `.` (e.g. `Map.Entry`).
-    pub class_name: String,
-    /// Simple (unqualified) name of the symbol itself.
-    pub simple_name: String,
-    /// CamelCase-split tokens for search (e.g. `"Immutable List"` for `ImmutableList`).
-    pub name_parts: String,
     /// Raw JVM type/method descriptor (e.g. `(ILjava/lang/String;)V`).
     pub descriptor: String,
     /// Human-readable signatures (Java and optional Kotlin).
@@ -394,25 +301,41 @@ pub struct SymbolDoc {
 /// A search result returned to the user.
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchResult {
-    /// Maven GAV coordinates of the dependency containing this symbol.
+    /// Maven coordinate or local artifact identifier.
     pub gav: String,
+    /// Matching classpaths in lexical order, populated by find.
+    pub classpaths: Vec<String>,
     /// Binary JAR containing this symbol.
     pub jar: String,
+    /// Absolute source JAR path when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_jar: Option<std::path::PathBuf>,
+    /// Source JAR entry recorded during indexing.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_path: String,
     /// Whether this symbol is a class, method, or field.
+    #[serde(rename = "kind")]
     pub symbol_kind: SymbolKind,
-    /// Fully qualified name of the symbol.
+    /// Exact show reference, including erased parameter types for methods.
+    #[serde(rename = "symbol")]
     pub fqn: String,
+    /// Raw JVM descriptor, empty for classes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub descriptor: String,
     /// Simple (unqualified) name of the symbol.
+    #[serde(skip)]
     pub simple_name: String,
     /// Human-readable signatures (Java and optional Kotlin).
     #[serde(flatten)]
     pub signature: SignatureDisplay,
     /// Java access modifiers as a space-separated string.
+    #[serde(skip)]
     pub access_flags: String,
     /// Source origin tag: `"source_jar"` or `"decompiled"`.
+    #[serde(skip)]
     pub source: String,
     /// Source language detected from the classfile SourceFile attribute.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub source_language: Option<SourceLanguage>,
 }
 
@@ -440,17 +363,4 @@ pub enum SourceProvider {
         /// The decompiled source content.
         content: String,
     },
-}
-
-/// Resolved source code with optional secondary view.
-///
-/// When the primary source is non-Java, a secondary decompiled Java view may be provided.
-#[derive(Debug)]
-pub struct ResolvedSource {
-    /// Maven GAV coordinates of the dependency containing this class.
-    pub gav: String,
-    /// Primary source (source JAR preferred over decompiler).
-    pub primary: SourceProvider,
-    /// Secondary source view (e.g. decompiler Java for non-Java sources).
-    pub secondary: Option<SourceProvider>,
 }
